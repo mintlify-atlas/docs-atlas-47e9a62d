@@ -1,0 +1,363 @@
+---
+title: "Calling use cases"
+description: Use cases for initiating, answering, and managing voice and video calls. All are accessible via `UserSessionScope.calls` (a `CallsScope` instance).
+---
+
+<Note>
+Calling functionality requires the AVS (Audio/Video Signaling) native library. On JVM/Android, pass `-Djava.library.path=./native/libs` when running. AVS must be initialised before any call use case is invoked. iOS and JS builds also require the unified CoreCrypto build flag (`USE_UNIFIED_CORE_CRYPTO=true`).
+</Note>
+
+<AccordionGroup>
+
+<Accordion title="StartCallUseCase (startCall)">
+
+Attempts to start a call in a conversation. Waits for sync to be live before proceeding. If an incoming call already exists for the same conversation, it answers that call instead.
+
+```kotlin
+class StartCallUseCase {
+    suspend operator fun invoke(
+        conversationId: ConversationId,
+        callType: CallType = CallType.AUDIO,
+    ): Result
+}
+
+sealed interface Result {
+    data object Success : Result
+    data object SyncFailure : Result
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `conversationId` | `ConversationId` | The conversation to call. |
+| `callType` | `CallType` | `AUDIO` (default) or `VIDEO`. |
+
+**Return type**
+
+| Variant | Description |
+|---|---|
+| `Success` | Call initiated or incoming call answered. |
+| `SyncFailure` | Sync has not yet completed; retry later. |
+
+**Example**
+
+```kotlin
+when (userSessionScope.calls.startCall(conversationId)) {
+    StartCallUseCase.Result.Success -> { /* update UI to calling state */ }
+    StartCallUseCase.Result.SyncFailure -> { /* show "not connected" error */ }
+}
+```
+
+</Accordion>
+
+<Accordion title="AnswerCallUseCase (answerCall)">
+
+Answers an incoming call. Automatically applies the muted state from the incoming call object and respects the CBR (constant bitrate) configuration.
+
+```kotlin
+interface AnswerCallUseCase {
+    suspend operator fun invoke(conversationId: ConversationId)
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `conversationId` | `ConversationId` | The ID of the conversation whose incoming call to answer. |
+
+**Example**
+
+```kotlin
+userSessionScope.calls.answerCall(incomingCall.conversationId)
+```
+
+</Accordion>
+
+<Accordion title="EndCallUseCase (endCall)">
+
+Ends an active call in a conversation. Updates the call status to `CLOSED` (1:1) or `CLOSED_INTERNALLY` (group) and notifies the end-call feedback listener.
+
+```kotlin
+interface EndCallUseCase {
+    suspend operator fun invoke(conversationId: ConversationId)
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `conversationId` | `ConversationId` | The conversation whose call to end. |
+
+**Example**
+
+```kotlin
+userSessionScope.calls.endCall(activeCall.conversationId)
+```
+
+</Accordion>
+
+<Accordion title="RejectCallUseCase (rejectCall)">
+
+Rejects an incoming call without answering it.
+
+```kotlin
+class RejectCallUseCase {
+    suspend operator fun invoke(conversationId: ConversationId)
+}
+```
+
+</Accordion>
+
+<Accordion title="MuteCallUseCase (muteCall)">
+
+Mutes the microphone for an ongoing call. Optionally skips applying the mute to the physical device microphone (useful for preview screens).
+
+```kotlin
+interface MuteCallUseCase {
+    suspend operator fun invoke(
+        conversationId: ConversationId,
+        shouldApplyOnDeviceMicrophone: Boolean = true,
+    )
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `conversationId` | `ConversationId` | The ongoing call to mute. |
+| `shouldApplyOnDeviceMicrophone` | `Boolean` | Set to `false` in preview/pre-call screens to update the UI state without muting the actual microphone. Defaults to `true`. |
+
+</Accordion>
+
+<Accordion title="UnMuteCallUseCase (unMuteCall)">
+
+Unmutes the microphone for an ongoing call.
+
+```kotlin
+interface UnMuteCallUseCase {
+    suspend operator fun invoke(
+        conversationId: ConversationId,
+        shouldApplyOnDeviceMicrophone: Boolean = true,
+    )
+}
+```
+
+Mirrors `MuteCallUseCase` with the same parameters and semantics.
+
+</Accordion>
+
+<Accordion title="ObserveOngoingCallsUseCase (observeOngoingCalls)">
+
+Observes the list of currently ongoing calls (established or being established).
+
+```kotlin
+interface ObserveOngoingCallsUseCase {
+    suspend operator fun invoke(): Flow<List<Call>>
+}
+```
+
+The `Flow` emits a new list every time a call is added, removed, or updated. Use this to drive an in-call UI.
+
+**Example**
+
+```kotlin
+userSessionScope.calls.observeOngoingCalls().invoke().collect { calls ->
+    // update PiP overlay or in-call notification
+}
+```
+
+</Accordion>
+
+<Accordion title="ObserveEstablishedCallsUseCase (establishedCall)">
+
+Observes only fully established calls (where both parties have connected).
+
+```kotlin
+interface ObserveEstablishedCallsUseCase {
+    suspend operator fun invoke(): Flow<List<Call>>
+}
+```
+
+Useful for determining when to show in-call controls such as mute, camera toggle, and hang-up.
+
+</Accordion>
+
+<Accordion title="GetIncomingCallsUseCase (getIncomingCalls)">
+
+Observes the list of calls that are currently ringing and waiting to be answered or rejected.
+
+```kotlin
+interface GetIncomingCallsUseCase {
+    suspend operator fun invoke(): Flow<List<Call>>
+}
+```
+
+Use the emitted `Call` objects to display an incoming call screen.
+
+</Accordion>
+
+<Accordion title="ObserveOutgoingCallUseCase (observeOutgoingCall)">
+
+Observes the list of outgoing calls that have been initiated but not yet answered by the remote party.
+
+```kotlin
+interface ObserveOutgoingCallUseCase {
+    suspend operator fun invoke(): Flow<List<Call>>
+}
+```
+
+</Accordion>
+
+<Accordion title="SetVideoPreviewUseCase (setVideoPreview)">
+
+Attaches a platform-specific view to receive the local camera preview during a call.
+
+```kotlin
+class SetVideoPreviewUseCase {
+    suspend operator fun invoke(
+        conversationId: ConversationId,
+        view: PlatformView,
+    )
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `conversationId` | `ConversationId` | The active call's conversation. |
+| `view` | `PlatformView` | Platform-specific view surface (`SurfaceView` on Android, `UIView` on iOS). |
+
+</Accordion>
+
+<Accordion title="FlipToFrontCameraUseCase / FlipToBackCameraUseCase">
+
+Switches the active camera in a video call.
+
+```kotlin
+class FlipToFrontCameraUseCase {
+    suspend operator fun invoke(conversationId: ConversationId)
+}
+
+class FlipToBackCameraUseCase {
+    suspend operator fun invoke(conversationId: ConversationId)
+}
+```
+
+Access via `callsScope.flipToFrontCamera` and `callsScope.flipToBackCamera`.
+
+</Accordion>
+
+<Accordion title="TurnLoudSpeakerOnUseCase / TurnLoudSpeakerOffUseCase">
+
+Toggle the device loudspeaker during a call.
+
+```kotlin
+class TurnLoudSpeakerOnUseCase {
+    operator fun invoke()
+}
+
+class TurnLoudSpeakerOffUseCase {
+    operator fun invoke()
+}
+```
+
+Access via `callsScope.turnLoudSpeakerOn` and `callsScope.turnLoudSpeakerOff`.
+
+</Accordion>
+
+<Accordion title="ObserveSpeakerUseCase (observeSpeaker)">
+
+Observes whether the loudspeaker is currently active.
+
+```kotlin
+class ObserveSpeakerUseCase {
+    operator fun invoke(): Flow<Boolean>
+}
+```
+
+</Accordion>
+
+<Accordion title="IsEligibleToStartCallUseCase (isEligibleToStartCall)">
+
+Checks whether the current user is allowed to start a call in a given conversation, taking into account team policy and whether a call is already in progress.
+
+```kotlin
+interface IsEligibleToStartCallUseCase {
+    suspend operator fun invoke(conversationId: ConversationId): Boolean
+}
+```
+
+</Accordion>
+
+<Accordion title="ObserveConferenceCallingEnabledUseCase (observeConferenceCallingEnabled)">
+
+Observes whether the conference calling feature flag is enabled for the current user.
+
+```kotlin
+interface ObserveConferenceCallingEnabledUseCase {
+    operator fun invoke(): Flow<Boolean>
+}
+```
+
+Conference calling (group calls with more than 2 participants) requires a paid Wire for Teams plan.
+
+</Accordion>
+
+<Accordion title="ObserveInCallReactionsUseCase (observeInCallReactions)">
+
+Observes ephemeral emoji reactions sent by participants during an active call.
+
+```kotlin
+interface ObserveInCallReactionsUseCase {
+    operator fun invoke(conversationId: ConversationId): Flow<InCallReactionMessage>
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `conversationId` | `ConversationId` | The active call's conversation. |
+
+Each emitted `InCallReactionMessage` contains the sender's user ID and the emoji string. These reactions are not persisted in message history.
+
+Send in-call reactions with `MessageScope.sendInCallReactionUseCase`.
+
+</Accordion>
+
+<Accordion title="ObserveEstablishedCallWithSortedParticipantsUseCase (allCallsWithSortedParticipants)">
+
+Observes established calls and returns participant lists sorted for display (self user first, then by name).
+
+```kotlin
+interface ObserveEstablishedCallWithSortedParticipantsUseCase {
+    operator fun invoke(): Flow<List<Call>>
+}
+```
+
+Use this as the data source for the in-call participant grid.
+
+</Accordion>
+
+<Accordion title="RequestVideoStreamsUseCase (requestVideoStreams)">
+
+Requests video streams for specific participants in a large call, enabling selective video rendering.
+
+```kotlin
+class RequestVideoStreamsUseCase {
+    suspend operator fun invoke(
+        conversationId: ConversationId,
+        participants: List<Participant>,
+    )
+}
+```
+
+</Accordion>
+
+</AccordionGroup>

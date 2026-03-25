@@ -1,0 +1,235 @@
+---
+title: "Authentication"
+description: "Email/password login, SSO, registration, and multi-account session management"
+---
+
+## Overview
+
+Kalium authentication is split into two phases:
+
+1. **Pre-session** — handled by `AuthenticationScope`, which is obtained before a user session exists. This scope provides login, SSO, registration, and domain lookup.
+2. **Post-session** — once login succeeds, the resulting credentials are stored via `AddAuthenticatedUserUseCase` and a full `UserSessionScope` is created through `CoreLogic`.
+
+The entry point for the pre-session phase is `AutoVersionAuthScopeUseCase`, which negotiates the correct backend API version before handing back an `AuthenticationScope`.
+
+```kotlin
+val result = AutoVersionAuthScopeUseCase(
+    kaliumConfigs = kaliumConfigs,
+    serverLinks = ServerConfig.DEFAULT,
+    coreLogic = coreLogic
+)(proxyCredentials = null)
+
+when (result) {
+    is AutoVersionAuthScopeUseCase.Result.Success -> {
+        val authScope = result.authenticationScope
+        // proceed with login, SSO, or registration
+    }
+    is AutoVersionAuthScopeUseCase.Result.Failure.TooNewVersion -> { /* ... */ }
+    is AutoVersionAuthScopeUseCase.Result.Failure.UnknownServerVersion -> { /* ... */ }
+    is AutoVersionAuthScopeUseCase.Result.Failure.Generic -> { /* ... */ }
+}
+```
+
+---
+
+## Email / password login
+
+`AuthenticationScope.login` is a `LoginUseCase` that accepts an email address or username handle plus a password. The result is an `AuthenticationResult` — either `Success` containing `AccountTokens`, or a typed `Failure`.
+
+<Steps>
+  <Step title="Obtain an AuthenticationScope">
+    Use `AutoVersionAuthScopeUseCase` to get a versioned scope for the target backend.
+  </Step>
+
+  <Step title="Call the login use case">
+    ```kotlin
+    val loginResult = authScope.login(
+        userIdentifier = "user@example.com",
+        password = "correct-horse-battery-staple",
+        shouldPersistClient = true
+    )
+    ```
+  </Step>
+
+  <Step title="Handle the result">
+    ```kotlin
+    when (loginResult) {
+        is AuthenticationResult.Success -> {
+            // Store the session so it can be resumed later
+            val addUserResult = coreLogic.globalScope {
+                addAuthenticatedAccount(
+                    session = StoreSessionParam(
+                        serverConfigId = loginResult.serverConfigId,
+                        ssoId = loginResult.ssoID,
+                        accountTokens = loginResult.authData,
+                        proxyCredentials = null,
+                        isPersistentWebSocketEnabled = false
+                    ),
+                    replace = false
+                )
+            }
+        }
+        is AuthenticationResult.Failure.InvalidCredentials.InvalidPasswordIdentityCombination ->
+            showError("Wrong email or password")
+        is AuthenticationResult.Failure.InvalidCredentials.Missing2FA ->
+            prompt2FACode()
+        is AuthenticationResult.Failure.InvalidCredentials.Invalid2FA ->
+            showError("Invalid or expired 2FA code")
+        is AuthenticationResult.Failure.AccountSuspended ->
+            showError("Account suspended")
+        is AuthenticationResult.Failure.AccountPendingActivation ->
+            showError("Account not yet activated")
+        is AuthenticationResult.Failure.InvalidUserIdentifier ->
+            showError("Not a valid email or handle")
+        is AuthenticationResult.Failure.SocketError ->
+            showError("Network error")
+        is AuthenticationResult.Failure.Generic ->
+            showError(loginResult.genericFailure.toString())
+    }
+    ```
+  </Step>
+
+  <Step title="Open a UserSessionScope">
+    After storing the session, request a `UserSessionScope` from `CoreLogic` using the returned `UserId`.
+  </Step>
+</Steps>
+
+### Two-factor authentication
+
+When the server requires a 2FA code, `login` returns `AuthenticationResult.Failure.InvalidCredentials.Missing2FA`. Request a new code with `requestSecondFactorVerificationCode`, then re-invoke `login` with the `secondFactorVerificationCode` parameter:
+
+```kotlin
+// Request code delivery
+authScope.requestSecondFactorVerificationCode(email, VerificationType.LOGIN)
+
+// Re-attempt login with the code the user typed
+val result = authScope.login(
+    userIdentifier = email,
+    password = password,
+    shouldPersistClient = true,
+    secondFactorVerificationCode = "123456"
+)
+```
+
+---
+
+## SSO authentication
+
+`AuthenticationScope.ssoLoginScope` exposes the `SSOLoginScope`, which handles SAML-based enterprise single sign-on.
+
+```kotlin
+val ssoScope = authScope.ssoLoginScope
+
+// 1. Initiate — get the redirect URL for the identity provider
+val initResult = ssoScope.initiate(
+    SSOInitiateLoginUseCase.Param.WithRedirect(ssoCode = "wire-sso-abc123")
+)
+if (initResult is SSOInitiateLoginResult.Success) {
+    openBrowser(initResult.requestUrl)
+}
+
+// 2. After the browser callback, exchange the cookie for a session
+val sessionResult = ssoScope.getLoginSession(cookie = cookieFromCallback)
+```
+
+<Note>
+  The SSO code format expected by `SSOInitiateLoginUseCase` is `wire-<uuid>`. Invalid format returns
+  `SSOInitiateLoginResult.Failure.InvalidCodeFormat` before any network call is made.
+</Note>
+
+---
+
+## Registration
+
+New account creation is available through `AuthenticationScope.registerScope`:
+
+```kotlin
+val registerScope = authScope.registerScope
+
+// Personal account
+val result = registerScope.register(
+    name = "Ada Lovelace",
+    email = "ada@example.com",
+    password = "s3cur3p@ss",
+    emailVerificationCode = "123456"
+)
+```
+
+---
+
+## Domain lookup
+
+Before presenting a login screen you may want to discover which backend (and SSO flow, if any) governs a given domain. Use `AuthenticationScope.domainLookup`:
+
+```kotlin
+val lookup = authScope.domainLookup(domain = "example.com")
+```
+
+The result contains whether SSO is required and the corresponding SSO code, letting you skip the email/password form entirely for managed domains.
+
+For a more specific check of which login flow applies to a full email address, use `getLoginFlowForDomainUseCase`:
+
+```kotlin
+val flow = authScope.getLoginFlowForDomainUseCase(email = "user@example.com")
+```
+
+---
+
+## Logout
+
+`LogoutUseCase` is available inside an authenticated `UserSessionScope`:
+
+```kotlin
+userSessionScope.logout(
+    reason = LogoutReason.SELF_SOFT_LOGOUT,
+    waitUntilCompletes = true
+)
+```
+
+`LogoutReason` covers all termination scenarios:
+
+| Reason | Behaviour |
+|---|---|
+| `SELF_SOFT_LOGOUT` | Clears client ID and push token only |
+| `SELF_HARD_LOGOUT` | Wipes all local data |
+| `REMOVED_CLIENT` | Wipes data if `wipeOnDeviceRemoval` is enabled |
+| `SESSION_EXPIRED` | Wipes data if `wipeOnCookieInvalid` is enabled |
+| `DELETED_ACCOUNT` | Same as `REMOVED_CLIENT` |
+| `MIGRATION_TO_CC_FAILED` | Clears crypto client state for recovery |
+
+Active calls are terminated automatically before logout completes.
+
+---
+
+## Multi-account session management
+
+Kalium supports multiple concurrent authenticated accounts. Each account is stored independently in the global database.
+
+```kotlin
+// Get all stored valid sessions (suspend)
+val sessions = coreLogic.globalScope {
+    session.allSessions()
+}
+
+// Observe sessions as a Flow
+coreLogic.globalScope {
+    session.allSessionsFlow()
+        .collect { result ->
+            // result: GetAllSessionsResult
+        }
+}
+
+// Switch active account
+coreLogic.globalScope {
+    session.updateCurrentSession(userId)
+}
+```
+
+`AddAuthenticatedUserUseCase` enforces uniqueness: calling it with `replace = false` returns
+`AddAuthenticatedUserUseCase.Result.Failure.UserAlreadyExists` if the account is already stored.
+Pass `replace = true` to update the stored tokens for an existing session.
+
+<Tip>
+  Retrieve a `UserSessionScope` for any signed-in user at any time with
+  `coreLogic.getSessionScope(userId)`. Each scope is cached for the lifetime of the process.
+</Tip>

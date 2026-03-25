@@ -1,0 +1,210 @@
+---
+title: "End-to-end encryption"
+description: "How Kalium implements MLS and Proteus encryption protocols for message security"
+---
+
+## Overview
+
+Kalium provides end-to-end encryption (E2EE) for all messages and calls. Two protocols are supported:
+
+| | **MLS** | **Proteus** |
+|---|---|---|
+| Standard | IETF RFC 9420 | Signal Protocol (double ratchet) |
+| Key exchange | Group key agreement | Pairwise sessions |
+| Scalability | Efficient for large groups | O(n) per message |
+| Status | Recommended for new deployments | Legacy; maintained for compatibility |
+| Ciphersuite | Configurable (default: `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`) | Curve25519 / AES-128-CBC |
+
+<Note>
+  Encryption is handled automatically by the SDK. You do not need to call any cryptographic
+  function to send or receive messages — `SendTextMessageUseCase` and the message sync pipeline
+  encrypt and decrypt transparently. The information on this page is for understanding what
+  happens under the hood.
+</Note>
+
+---
+
+## The `core:cryptography` module
+
+All cryptographic primitives live in the `:core:cryptography` Gradle module
+(`core/cryptography/src/commonMain/kotlin/com/wire/kalium/cryptography/`). The `:logic` module
+consumes this module through repository and transaction abstractions, ensuring that no UI or use
+case code ever calls native crypto directly.
+
+Key public interfaces:
+
+| Interface | Purpose |
+|---|---|
+| `CoreCryptoCentral` | Top-level factory; creates `MLSClient` and `ProteusClient` instances |
+| `MLSClient` | MLS group operations: create groups, add/remove members, encrypt/decrypt |
+| `ProteusClient` | Proteus session operations: pre-keys, session establishment, encrypt/decrypt |
+| `E2EIClient` | ACME enrollment flow for End-to-End Identity (E2EI) |
+
+---
+
+## MLS (Message Layer Security)
+
+MLS provides forward secrecy and post-compromise security for group conversations through
+cryptographic _epochs_. Each time the group membership changes, the epoch advances and the group
+key material is rotated.
+
+### CoreCrypto dependency
+
+MLS is implemented via [CoreCrypto](https://github.com/wireapp/core-crypto), Wire's Rust library
+that provides the MLS stack, Proteus, and E2EI in a single native binary. Kalium wraps it through
+the `CoreCryptoCentral` interface:
+
+```kotlin
+// Initialise CoreCrypto (done once per user session by the SDK)
+val central: CoreCryptoCentral = coreCryptoCentral(
+    rootDir = "/path/to/user/crypto/store",
+    passphrase = encryptionKey
+)
+
+// Obtain an MLS client
+val mlsClient: MLSClient = central.mlsClient(
+    clientId = cryptoQualifiedClientId,
+    allowedCipherSuites = listOf(MLSCiphersuite.MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519),
+    defaultCipherSuite = MLSCiphersuite.MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519,
+    mlsTransporter = transporter,
+    epochObserver = epochObserver,
+    coroutineScope = scope
+)
+```
+
+<Note>
+  On iOS and JavaScript, the SDK must be compiled with the Gradle flag
+  `USE_UNIFIED_CORE_CRYPTO=true` to link the unified CoreCrypto XCFramework instead of the
+  per-platform variants.
+</Note>
+
+### Key packages
+
+Before a client can be added to an MLS group, it must publish _key packages_ — signed public
+credentials that allow other clients to add it without the target being online. The SDK uploads
+key packages automatically after device registration.
+
+`MLSClient` performs all group operations inside a transactional context to guarantee consistency:
+
+```kotlin
+mlsClient.transaction("add-member") { ctx ->
+    ctx.addMember(groupId, listOf(keyPackage))
+}
+```
+
+### Epoch management
+
+The SDK observes epoch changes via `MLSEpochObserver`. Whenever an epoch advances, the SDK:
+
+1. Rotates the group encryption key.
+2. Notifies any observers subscribed to `observeEstablishedCallWithSortedParticipants` (calls must renegotiate media keys).
+3. Runs `UpdateKeyingMaterialsUseCase` to refresh key material that approaches expiry.
+
+---
+
+## Proteus
+
+Proteus is the original Wire encryption protocol, derived from the Signal Protocol. It establishes
+pairwise _sessions_ between every pair of client devices using pre-keys distributed via the Wire
+backend.
+
+```kotlin
+// Obtain a Proteus client from CoreCryptoCentral
+val proteusClient: ProteusClient = central.proteusClient()
+
+// Generate pre-keys for upload to the backend
+val preKeys: List<PreKeyCrypto> = proteusClient.newPreKeys(from = 0, count = 100)
+val lastResortKey: PreKeyCrypto = proteusClient.newLastResortPreKey()
+
+// All encrypt/decrypt happens inside a transaction
+proteusClient.transaction("encrypt-message") { ctx ->
+    ctx.encrypt(sessionId, plaintext)
+}
+```
+
+When a Proteus session does not yet exist for a recipient client, `SessionEstablisher` in the
+`:logic` module fetches the recipient's pre-keys from the backend and establishes the session
+before the first message is sent.
+
+---
+
+## End-to-End Identity (E2EI)
+
+E2EI augments MLS with certificate-based identity verification. Each MLS credential is backed by
+an X.509 certificate issued by Wire's ACME CA, binding the user's identity (handle, team, device)
+to the cryptographic key material.
+
+### Enrollment flow
+
+```kotlin
+// Initiate an E2EI enrollment via CoreCryptoCentral
+val e2eiClient: E2EIClient = central.newAcmeEnrollment(
+    clientId = cryptoQualifiedClientId,
+    displayName = "Ada Lovelace",
+    handle = "ada",
+    teamId = teamId,
+    expiry = 90.days,
+    defaultCipherSuite = MLSCiphersuite.MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519
+)
+
+// Drive the ACME protocol (SDK handles this internally)
+val directory = e2eiClient.directoryResponse(acmeDirectoryJson)
+val accountRequest = e2eiClient.getNewAccountRequest(nonce)
+// ... (several ACME round-trips)
+val certificateChain: CertificateChain = finalizeEnrollment()
+
+// Upgrade the MLS client to use the X.509 credential
+val mlsClientWithE2EI = central.mlsClient(
+    enrollment = e2eiClient,
+    certificateChain = certificateChain,
+    newMLSKeyPackageCount = 100u,
+    // ...
+)
+```
+
+### Verification status
+
+The E2EI verification state of each MLS group is exposed as `E2EIConversationState`:
+
+```kotlin
+val state: E2EIConversationState = mlsClient.getGroupState(groupId)
+// VERIFIED, NOT_VERIFIED, or NOT_ENABLED
+```
+
+The same status is surfaced in `Conversation.ProtocolInfo.MLS.verificationStatus`, so UI layers
+can show a verification badge without reaching into the crypto module.
+
+<Warning>
+  If a conversation's verification status degrades from `VERIFIED` to `NOT_VERIFIED` during an
+  active call (e.g. an unverified device joins), the call is automatically ended by
+  `EndCallOnConversationChangeUseCase`.
+</Warning>
+
+---
+
+## Key material management
+
+| Material | Protocol | Managed by |
+|---|---|---|
+| Pre-keys (one-time) | Proteus | `PreKeyRepository` + backend upload at client registration |
+| Last-resort pre-key | Proteus | `ProteusClient.newLastResortPreKey()` |
+| Key packages | MLS | Uploaded automatically; refreshed when supply runs low |
+| Group key material | MLS | Rotated every epoch; `UpdateKeyingMaterialsUseCase` checks expiry |
+| E2EI certificates | MLS + E2EI | ACME renewal; expiry tracked via `CrlRegistration` |
+
+<Tip>
+  The encrypted CoreCrypto database (SQLite, AES-256) is stored per user under the
+  `rootDir` provided at initialisation. Kalium never stores unencrypted private key material
+  outside of this database.
+</Tip>
+
+---
+
+## Database encryption
+
+Both the CoreCrypto keystore and the user message database (`UserDatabase`) are encrypted at rest:
+
+- **CoreCrypto keystore** — AES-256 key derived from a per-user passphrase; managed by `CoreCryptoCentralImpl`.
+- **UserDatabase** — SQLCipher-encrypted SQLDelight database; key managed by `MlsDBSecret` / `ProteusDBSecret`.
+
+The `coreCryptoCentral` factory function takes a raw `passphrase: ByteArray`. Key derivation and secure storage of that passphrase is the responsibility of the host application.

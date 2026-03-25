@@ -1,0 +1,232 @@
+---
+title: "Voice & video calling"
+description: "Initiate, answer, and manage voice and video calls using the AVS library"
+---
+
+## Overview
+
+Kalium delegates all real-time audio/video processing to **AVS** (Audio Video Signalling), Wire's open-source calling engine. The `CallsScope`, accessible from a `UserSessionScope`, wraps every AVS interaction behind typed use cases:
+
+```kotlin
+val callsScope = userSessionScope.calls
+```
+
+<Warning>
+  AVS ships as a native shared library (`libavs.so` / `avs.framework`). On JVM, you must pass
+  `-Djava.library.path=./native/libs` when running. On iOS and Android, the library is bundled
+  automatically. Calling use cases will silently no-op if the native library is not loaded.
+</Warning>
+
+---
+
+## Starting a call
+
+<Steps>
+  <Step title="Check eligibility">
+    Before placing a call, verify that the user is allowed to call in the target conversation
+    (team calling policies may restrict this):
+
+    ```kotlin
+    val eligibility = callsScope.isEligibleToStartCall(
+        conversationId = conversationId,
+        conversationType = Conversation.Type.GROUP
+    )
+    ```
+  </Step>
+
+  <Step title="Start the call">
+    `StartCallUseCase` waits for sync to be live before placing the call and automatically
+    answers if there is already an incoming call in the same conversation:
+
+    ```kotlin
+    val result = callsScope.startCall(
+        conversationId = conversationId,
+        callType = CallType.AUDIO      // or CallType.VIDEO
+    )
+
+    when (result) {
+        StartCallUseCase.Result.Success -> { /* call is ringing */ }
+        StartCallUseCase.Result.SyncFailure -> showError("Sync not ready")
+    }
+    ```
+  </Step>
+
+  <Step title="Observe the outgoing call state">
+    ```kotlin
+    callsScope.observeOutgoingCall()
+        .collect { calls: List<Call> ->
+            val outgoing = calls.firstOrNull()
+            updateCallUI(outgoing)
+        }
+    ```
+  </Step>
+</Steps>
+
+---
+
+## Answering a call
+
+```kotlin
+// Observe incoming calls
+callsScope.getIncomingCalls()
+    .collect { incoming: List<Call> ->
+        showIncomingCallUI(incoming)
+    }
+
+// Answer
+callsScope.answerCall(conversationId = incomingCall.conversationId)
+
+// Reject
+callsScope.rejectCall(conversationId = incomingCall.conversationId)
+```
+
+`AnswerCallUseCase` detects whether the incoming call is a video call and automatically
+re-applies the mute state that was set before the call.
+
+---
+
+## Ending a call
+
+```kotlin
+callsScope.endCall(conversationId = activeConversationId)
+```
+
+A call is also ended automatically when the underlying conversation's security is downgraded
+(e.g. an unverified device joins an E2EI-verified conversation):
+
+```kotlin
+callsScope.endCallOnConversationChange.observe().collect { /* call ended */ }
+```
+
+---
+
+## Observing call state
+
+```kotlin
+// Established calls (audio/video active)
+callsScope.establishedCall()
+    .collect { calls: List<Call> ->
+        if (calls.isEmpty()) hideCallOverlay()
+    }
+
+// All ongoing calls (outgoing + established)
+callsScope.observeOngoingCalls()
+    .collect { calls: List<Call> -> /* ... */ }
+
+// Established call with sorted participant grid
+callsScope.observeEstablishedCallWithSortedParticipants()
+    .collect { callWithParticipants -> renderParticipantGrid(callWithParticipants) }
+```
+
+---
+
+## Audio controls
+
+```kotlin
+// Mute / unmute microphone
+callsScope.muteCall(conversationId)
+callsScope.unMuteCall(conversationId)
+
+// Loudspeaker
+callsScope.turnLoudSpeakerOn()
+callsScope.turnLoudSpeakerOff()
+
+// Observe speaker state
+callsScope.observeSpeaker()
+    .collect { isSpeakerOn: Boolean -> updateSpeakerButton(isSpeakerOn) }
+```
+
+---
+
+## Video controls
+
+```kotlin
+// Enable / disable the camera
+callsScope.setVideoSendState(
+    conversationId = conversationId,
+    videoState = VideoState.STARTED // or VideoState.STOPPED
+)
+
+// Flip camera
+callsScope.flipToFrontCamera(conversationId)
+callsScope.flipToBackCamera(conversationId)
+
+// Attach a video preview surface (platform-specific view)
+callsScope.setVideoPreview(
+    conversationId = conversationId,
+    view = cameraPreviewView
+)
+
+// Request remote participant streams
+callsScope.requestVideoStreams(
+    conversationId = conversationId,
+    clients = remoteParticipantClients
+)
+```
+
+---
+
+## In-call reactions
+
+Participants can send ephemeral emoji reactions during a call. These are transported as
+dedicated signalling messages and are separate from chat reactions:
+
+```kotlin
+// Send a reaction (via MessageScope)
+messageScope.sendInCallReactionUseCase(
+    conversationId = conversationId,
+    emoji = "\uD83D\uDC4F"  // 👏
+)
+
+// Observe reactions in CallsScope
+callsScope.observeInCallReactions()
+    .collect { reactions: List<InCallReaction> ->
+        showFloatingReaction(reactions)
+    }
+```
+
+---
+
+## Conference calling
+
+Conference calls (more than two participants) require the feature to be enabled at the team level:
+
+```kotlin
+callsScope.observeConferenceCallingEnabled()
+    .collect { enabled: Boolean ->
+        if (!enabled) disableGroupCallButton()
+    }
+```
+
+---
+
+## Call quality feedback
+
+After a call ends, Kalium can prompt users for quality feedback:
+
+```kotlin
+callsScope.observeAskCallFeedbackUseCase()
+    .collect { shouldAsk: Boolean ->
+        if (shouldAsk) showCallFeedbackDialog()
+    }
+
+// Store when to next ask
+callsScope.updateNextTimeCallFeedback(nextTime = Clock.System.now() + 7.days)
+```
+
+---
+
+## Platform requirements
+
+| Platform | Requirement |
+|---|---|
+| Android | AVS AAR bundled via Gradle dependency |
+| iOS | `avs.xcframework` embedded in the app target; build requires `USE_UNIFIED_CORE_CRYPTO=true` |
+| JVM (desktop / server) | `libavs.so` or `libavs.dylib` on the native library path (`-Djava.library.path=./native/libs`); build with `make` in the repo root |
+| JS | Calling is not supported |
+
+<Tip>
+  On iOS and JS, the `logic` module must be compiled with `-PUSE_UNIFIED_CORE_CRYPTO=true` to
+  link the unified CoreCrypto XCFramework. See [CLAUDE.md](https://github.com/wireapp/kalium) in
+  the repository root for the full build commands.
+</Tip>

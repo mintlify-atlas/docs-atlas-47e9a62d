@@ -1,0 +1,225 @@
+---
+title: "Architecture overview"
+description: "Understand Kalium's layered module structure and core design principles."
+---
+
+Kalium is built around a strict four-layer architecture. Each layer has a well-defined responsibility, and dependencies only flow in one direction: upward from Core toward Logic. This keeps low-level infrastructure concerns completely isolated from business logic and makes individual modules independently testable.
+
+## The four layers
+
+### Core
+
+The foundation of the SDK. Core modules contain shared data models, utilities, cryptographic primitives, and the logging infrastructure. They have no knowledge of networking, persistence, or business logic.
+
+- Provides the `Either<Failure, Success>` error type used throughout the SDK
+- Wraps libsodium and CoreCrypto for end-to-end encryption
+- Offers Kermit-based structured logging consumed by all other layers
+
+### Data
+
+Implements the persistence and networking infrastructure that the rest of the SDK builds on. Data modules depend on Core but know nothing about domain rules or use cases.
+
+- HTTP client built on Ktor with token refresh, retry logic, and proxy support
+- Encrypted SQLite database via SQLDelight + SQLCipher
+- Protocol Buffer definitions (pbandk) for Wire's binary messaging format
+- Mapper utilities that translate between network models, persistence entities, and domain types
+
+### Domain
+
+Houses self-contained feature areas with complex internal logic—backup/restore, voice and video calling, cell-based storage, and the message sending pipeline. Domain modules can depend on Core and Data, but they do not depend on `:logic`.
+
+### Logic
+
+The single public entry point that consumers interact with. `:logic` composes all lower layers into cohesive use cases and exposes them through scoped objects (`GlobalKaliumScope`, `AuthenticationScope`, `UserSessionScope`). If you are integrating Kalium into an app, this is the only module you need to reference directly.
+
+## Dependency flow
+
+The rule is simple: dependencies only flow upward.
+
+```
+Core  →  Data  →  Domain  →  Logic
+```
+
+Core modules may only depend on other Core modules or external libraries. Data modules may depend on Core. Domain modules may depend on Core and Data. Logic depends on all layers.
+
+Violating this rule is a build error—the Gradle module graph enforces it structurally.
+
+## Dependency graph
+
+The graph below shows every inter-module dependency in the project. Purple nodes are Kotlin Multiplatform modules that compile to multiple targets.
+
+```mermaid
+%%{
+  init: {
+    'theme': 'neutral'
+  }
+}%%
+
+graph LR
+  :logic["logic"]
+  subgraph :core
+    :core:cryptography["cryptography"]
+    :core:logger["logger"]
+    :core:util["util"]
+    :core:common["common"]
+    :core:data["data"]
+  end
+  subgraph :domain
+    :domain:backup["backup"]
+    :domain:calling["calling"]
+    :domain:cells["cells"]
+    subgraph :messaging
+      :domain:messaging:sending["sending"]
+    end
+  end
+  subgraph :data
+    :data:protobuf["protobuf"]
+    :data:network["network"]
+    :data:network-model["network-model"]
+    :data:network-util["network-util"]
+    :data:persistence["persistence"]
+    :data:persistence-test["persistence-test"]
+    :data:data-mappers["data-mappers"]
+  end
+  subgraph :test
+    :test:mocks["mocks"]
+    :test:data-mocks["data-mocks"]
+  end
+
+  :core:cryptography --> :core:logger
+  :domain:backup --> :data:protobuf
+  :data:network --> :data:network-model
+  :data:network --> :core:logger
+  :data:network --> :data:protobuf
+  :data:network --> :core:util
+  :data:network --> :data:network-util
+  :data:network --> :test:mocks
+  :core:common --> :core:data
+  :core:common --> :core:logger
+  :core:common --> :core:util
+  :core:common --> :data:persistence
+  :core:common --> :data:network
+  :core:common --> :data:network-util
+  :core:common --> :core:cryptography
+  :data:persistence --> :core:logger
+  :data:persistence --> :core:util
+  :data:persistence-test --> :data:persistence
+  :logic --> :core:common
+  :logic --> :core:data
+  :logic --> :data:network-util
+  :logic --> :core:logger
+  :logic --> :domain:calling
+  :logic --> :data:network
+  :logic --> :data:data-mappers
+  :logic --> :core:cryptography
+  :logic --> :data:persistence
+  :logic --> :data:protobuf
+  :logic --> :core:util
+  :logic --> :domain:cells
+  :logic --> :domain:backup
+  :logic --> :domain:messaging:sending
+  :logic --> :data:persistence-test
+  :logic --> :test:data-mocks
+  :data:network-model --> :core:logger
+  :data:network-model --> :core:util
+  :test:data-mocks --> :core:data
+  :test:data-mocks --> :data:persistence
+  :test:data-mocks --> :data:network-model
+  :test:data-mocks --> :core:util
+  :data:network-util --> :core:logger
+  :core:data --> :data:network-model
+  :core:data --> :core:util
+  :test:mocks --> :data:network-model
+  :domain:messaging:sending --> :core:common
+  :domain:messaging:sending --> :core:data
+  :domain:messaging:sending --> :core:logger
+  :domain:messaging:sending --> :core:util
+  :domain:cells --> :core:common
+  :domain:cells --> :data:network
+  :domain:cells --> :core:data
+  :domain:cells --> :core:util
+  :domain:cells --> :data:persistence
+  :data:data-mappers --> :core:data
+  :data:data-mappers --> :data:protobuf
+  :data:data-mappers --> :data:persistence
+  :data:data-mappers --> :core:cryptography
+  :data:data-mappers --> :data:network-model
+  :data:data-mappers --> :core:util
+
+classDef kotlin-multiplatform fill:#C792EA,stroke:#fff,stroke-width:2px,color:#fff;
+class :core:cryptography kotlin-multiplatform
+class :core:logger kotlin-multiplatform
+class :domain:backup kotlin-multiplatform
+class :data:protobuf kotlin-multiplatform
+class :data:network kotlin-multiplatform
+class :data:network-model kotlin-multiplatform
+class :core:util kotlin-multiplatform
+class :data:network-util kotlin-multiplatform
+class :test:mocks kotlin-multiplatform
+class :core:common kotlin-multiplatform
+class :core:data kotlin-multiplatform
+class :data:persistence kotlin-multiplatform
+class :data:persistence-test kotlin-multiplatform
+class :logic kotlin-multiplatform
+class :domain:calling kotlin-multiplatform
+class :data:data-mappers kotlin-multiplatform
+class :domain:cells kotlin-multiplatform
+class :domain:messaging:sending kotlin-multiplatform
+class :test:data-mocks kotlin-multiplatform
+```
+
+## Key design patterns
+
+### Repository pattern
+
+All data access in `:data:*` goes through repository interfaces defined in `:core:common` or `:logic`. Use cases receive repository instances via constructor injection—there is no DI framework. This makes every repository trivially mockable in tests.
+
+### Use case pattern
+
+Every feature is a single `operator fun invoke()` object. Use cases live in `:logic` and call into repositories, domain services, and other use cases. They are scoped: global use cases live in `GlobalKaliumScope`, per-user use cases live in `UserSessionScope`.
+
+```kotlin
+// A use case returns Either to force explicit error handling
+val result: Either<CoreFailure, Unit> = sessionScope {
+    markMessageAsRead(conversationId, messageId)
+}
+result
+    .onSuccess { /* update UI */ }
+    .onFailure { failure -> /* handle error */ }
+```
+
+### Either error handling
+
+Kalium does not throw exceptions for expected failure conditions. Instead, every fallible operation returns `Either<L, R>` where `Left` carries a typed failure and `Right` carries the success value. This is a sealed class defined in `:core:common`, making exhaustive error handling a compile-time concern rather than a runtime surprise.
+
+```kotlin
+sealed class Either<out L, out R> {
+    data class Left<out L>(val value: L)  : Either<L, Nothing>()  // Failure
+    data class Right<out R>(val value: R) : Either<Nothing, R>()  // Success
+}
+```
+
+Chain operations with `flatMap`, branch with `fold`, or extract with `getOrElse`—all without null checks or try/catch.
+
+### Reactive Flows
+
+All observable state is exposed as `kotlinx.coroutines.flow.Flow<T>`. Use cases prefixed with `Observe` return a `Flow` that emits whenever the underlying database or network state changes. This drives reactive UI updates without polling.
+
+```kotlin
+sessionScope {
+    observeConversations().collect { conversations ->
+        // emits on every database change
+    }
+}
+```
+
+## Learn more
+
+<CardGroup cols={2}>
+  <Card title="Module reference" icon="cubes" href="/architecture/modules">
+    Detailed descriptions of every module, its responsibilities, and key classes
+  </Card>
+  <Card title="Multiplatform targets" icon="layer-group" href="/architecture/multiplatform">
+    How Kalium uses expect/actual across Android, JVM, iOS, and JS
+  </Card>
+</CardGroup>

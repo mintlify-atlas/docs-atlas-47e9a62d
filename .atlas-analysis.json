@@ -1,0 +1,116 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "Kalium",
+  "projectDescription": "A Kotlin Multiplatform SDK for building secure Wire messaging clients on Android, JVM, and iOS with end-to-end encryption.",
+  "theme": "palm",
+  "primaryColor": "#7c7c7c",
+  "lightColor": "#040404",
+  "darkColor": "#bababa",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "installation"
+            ]
+          },
+          {
+            "group": "Architecture",
+            "pages": [
+              "architecture/overview",
+              "architecture/modules",
+              "architecture/multiplatform"
+            ]
+          },
+          {
+            "group": "Core Features",
+            "pages": [
+              "features/authentication",
+              "features/messaging",
+              "features/conversations",
+              "features/calling",
+              "features/encryption"
+            ]
+          },
+          {
+            "group": "Platform Guides",
+            "pages": [
+              "platforms/android",
+              "platforms/jvm",
+              "platforms/ios"
+            ]
+          },
+          {
+            "group": "Advanced",
+            "pages": [
+              "advanced/backup-restore",
+              "advanced/e2ei-certificates",
+              "advanced/configuration",
+              "advanced/testing"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Entry Points",
+            "pages": [
+              "api/core-logic",
+              "api/global-scope",
+              "api/authentication-scope",
+              "api/user-session-scope"
+            ]
+          },
+          {
+            "group": "Use Cases",
+            "pages": [
+              "api/use-cases/auth",
+              "api/use-cases/messaging",
+              "api/use-cases/conversations",
+              "api/use-cases/calling"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "End-to-end encryption using MLS (Messaging Layer Security) and Proteus protocols",
+    "Kotlin Multiplatform support for Android, JVM, and iOS targets",
+    "Real-time messaging with reactive Kotlin Flows and coroutines",
+    "Voice and video calling via AVS (Audio/Video Signaling) library",
+    "Encrypted backup and restore of conversation history",
+    "E2EI (End-to-End Identity) certificate management with ACME",
+    "SQLDelight-based encrypted persistence with SQLCipher",
+    "SSO, 2FA, and standard email/password authentication flows",
+    "Wire Cells integration for secure file sharing",
+    "Session management supporting multiple authenticated accounts"
+  ],
+  "publicApiSurface": [
+    "CoreLogic(rootPath, kaliumConfigs, userAgent) — main SDK entry point",
+    "CoreLogic.globalScope { } — access global use cases",
+    "CoreLogic.sessionScope(userId) { } — access per-user use cases",
+    "CoreLogic.versionedAuthenticationScope(serverLinks) — authentication flow entry",
+    "AuthenticationScope.login — LoginUseCase for email/password login",
+    "AuthenticationScope.ssoLoginScope — SSO authentication flow",
+    "AuthenticationScope.registerScope — account registration flow",
+    "AuthenticationScope.domainLookup — DomainLookupUseCase",
+    "UserSessionScope.messages — MessageScope with send/receive use cases",
+    "UserSessionScope.conversations — ConversationScope with CRUD use cases",
+    "UserSessionScope.calls — CallsScope for voice/video calling",
+    "UserSessionScope.users — UserScope for profile management",
+    "UserSessionScope.client — ClientScope for device/client management",
+    "UserSessionScope.backup — BackupScope for export/import",
+    "UserSessionScope.e2ei — E2EI certificate enrollment and status use cases",
+    "GlobalKaliumScope.sessions — SessionScope for multi-account session management",
+    "KaliumConfigs — compile-time and runtime SDK configuration",
+    "Either<CoreFailure, T> — error handling pattern used throughout the SDK"
+  ]
+}

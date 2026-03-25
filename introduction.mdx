@@ -1,0 +1,72 @@
+---
+title: "Introduction"
+description: "Kalium is a Kotlin Multiplatform SDK for building secure Wire messaging clients on Android, JVM, and iOS."
+---
+
+# Kalium SDK
+
+Kalium is the official Kotlin Multiplatform (KMP) SDK that powers Wire messaging clients. It provides everything you need to build secure, end-to-end encrypted messaging applications across Android, JVM, and iOS platforms from a single Kotlin codebase.
+
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Get up and running with Kalium in minutes with a working code example
+  </Card>
+  <Card title="Installation" icon="download" href="/installation">
+    Add Kalium to your Android, JVM, or iOS project
+  </Card>
+  <Card title="Architecture" icon="sitemap" href="/architecture/overview">
+    Understand the layered module structure and design principles
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/core-logic">
+    Explore the full public API surface of the SDK
+  </Card>
+</CardGroup>
+
+## What is Kalium?
+
+Kalium implements the complete Wire messaging protocol stack, including:
+
+- **End-to-end encryption** via both MLS (Messaging Layer Security) and Proteus protocols
+- **Real-time messaging** with send, receive, reactions, edits, and deletions
+- **Group and 1:1 conversations** with rich participant management
+- **Voice and video calling** powered by the AVS (Audio/Video Signaling) library
+- **Encrypted backups** for portable conversation history
+- **Multi-account sessions** with per-user isolated storage
+- **E2EI certificates** for verifiable user identity
+
+## Key concepts
+
+<AccordionGroup>
+  <Accordion title="CoreLogic — the main entry point">
+    `CoreLogic` is the single entry point for the entire SDK. You instantiate it once per application with a root storage path, a `KaliumConfigs` object, and a user agent string. From there you access global operations (session management, server config) and per-user session scopes.
+  </Accordion>
+  <Accordion title="Scopes — organized feature namespaces">
+    Kalium organizes its API into scopes:
+    - `GlobalKaliumScope` — app-wide operations like session listing and notifications
+    - `AuthenticationScope` — login, registration, and SSO flows
+    - `UserSessionScope` — all authenticated per-user features (messages, conversations, calls, backup, etc.)
+  </Accordion>
+  <Accordion title="Use cases — single-responsibility operations">
+    Every feature is exposed as a **use case** — a single callable object following the `operator fun invoke()` pattern. Use cases return `Either<CoreFailure, Result>` so you can handle errors explicitly without exceptions.
+  </Accordion>
+  <Accordion title="Flows — reactive data streams">
+    Observe-style use cases return Kotlin `Flow<T>`, enabling reactive UI updates when data changes in the local database or arrives from the server.
+  </Accordion>
+  <Accordion title="Multiplatform architecture">
+    Kalium uses Kotlin Multiplatform with `expect`/`actual` declarations to share business logic across Android, JVM, and iOS while allowing platform-specific implementations for storage, networking, and native libraries.
+  </Accordion>
+</AccordionGroup>
+
+## Supported platforms
+
+| Platform | Status | Notes |
+|----------|--------|-------|
+| Android | Stable | AAR artifact, full feature support |
+| JVM | Stable | Jar artifact, CLI sample included |
+| iOS (arm64) | Partial | XCFramework, growing feature coverage |
+| iOS Simulator | Partial | Apple Silicon only |
+| JavaScript | Experimental | Minimal support |
+
+## License
+
+Kalium is licensed under the [GNU General Public License v3.0](https://github.com/wireapp/kalium/blob/develop/LICENSE). It is developed and maintained by [Wire Swiss GmbH](https://wire.com).

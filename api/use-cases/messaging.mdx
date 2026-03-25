@@ -1,0 +1,393 @@
+---
+title: "Messaging use cases"
+description: Use cases for sending, receiving, editing, deleting, and reacting to messages. All are accessible via `UserSessionScope.messages` (a `MessageScope` instance).
+---
+
+<AccordionGroup>
+
+<Accordion title="SendTextMessageUseCase (sendTextMessage)">
+
+Sends a plain text message to a conversation. Automatically waits for slow sync to complete before sending.
+
+```kotlin
+class SendTextMessageUseCase {
+    suspend operator fun invoke(
+        conversationId: ConversationId,
+        text: String,
+        linkPreviews: List<MessageLinkPreview> = emptyList(),
+        mentions: List<MessageMention> = emptyList(),
+        quotedMessageId: String? = null,
+    ): MessageOperationResult
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `conversationId` | `ConversationId` | Target conversation. |
+| `text` | `String` | Plain text content of the message. |
+| `linkPreviews` | `List<MessageLinkPreview>` | Optional link preview metadata; images are uploaded automatically. |
+| `mentions` | `List<MessageMention>` | Optional `@mentions` embedded in the text. |
+| `quotedMessageId` | `String?` | ID of the message being quoted/replied to. |
+
+**Return type** — `MessageOperationResult`
+
+| Variant | Description |
+|---|---|
+| `Success` | Message persisted and sent. |
+| `Failure(failure: CoreFailure)` | Sending or persistence failed. |
+
+**Example**
+
+```kotlin
+val result = userSessionScope.messages.sendTextMessage(
+    conversationId = conversationId,
+    text = "Hello, world!",
+)
+```
+
+</Accordion>
+
+<Accordion title="SendEditTextMessageUseCase (sendEditTextMessage)">
+
+Edits the text of a previously sent message. Sends a `TextEdited` signaling message to all participants so they can update their local copy.
+
+```kotlin
+class SendEditTextMessageUseCase {
+    suspend operator fun invoke(
+        conversationId: ConversationId,
+        originalMessageId: String,
+        text: String,
+        mentions: List<MessageMention> = emptyList(),
+        editedMessageId: String = Uuid.random().toString(),
+    ): MessageOperationResult
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `conversationId` | `ConversationId` | Conversation containing the message to edit. |
+| `originalMessageId` | `String` | ID of the message being edited. |
+| `text` | `String` | New text content. |
+| `mentions` | `List<MessageMention>` | Updated mentions. |
+| `editedMessageId` | `String` | ID for the edit event; auto-generated if omitted. |
+
+**Return type** — `MessageOperationResult` (see `SendTextMessageUseCase` for variants).
+
+</Accordion>
+
+<Accordion title="ScheduleNewAssetMessageUseCase (sendAssetMessage)">
+
+Persists an asset message locally and schedules the asset upload in the background (fire-and-forget). Returns immediately once the initial message record is created — a `Success` result does **not** mean the upload has finished.
+
+```kotlin
+interface ScheduleNewAssetMessageUseCase {
+    suspend operator fun invoke(asset: AssetUploadParams): ScheduleNewAssetMessageResult
+}
+```
+
+**`AssetUploadParams` fields**
+
+| Field | Type | Description |
+|---|---|---|
+| `conversationId` | `ConversationId` | Target conversation. |
+| `assetDataPath` | `okio.Path` | Local path to the file to upload. |
+| `assetDataSize` | `Long` | File size in bytes. |
+| `assetName` | `String` | Display name of the file. |
+| `assetMimeType` | `String` | MIME type (e.g. `image/png`). |
+| `assetWidth` | `Int?` | Width in pixels for images/video. |
+| `assetHeight` | `Int?` | Height in pixels for images/video. |
+| `audioLengthInMs` | `Long` | Duration in milliseconds for audio files; `0` otherwise. |
+| `audioNormalizedLoudness` | `ByteArray?` | Waveform data for audio visualization. |
+
+**Return type** — `ScheduleNewAssetMessageResult`
+
+| Variant | Description |
+|---|---|
+| `Success(messageId: String)` | Message record created; upload is scheduled. |
+| `Failure.Generic(coreFailure)` | Could not create the message record. |
+| `Failure.DisabledByTeam` | File sharing is disabled by team policy. |
+| `Failure.RestrictedFileType` | The file extension is not allowed by team policy. |
+
+</Accordion>
+
+<Accordion title="DeleteMessageUseCase (deleteMessage)">
+
+Deletes a message. Optionally deletes it for all conversation participants (remote delete) or only for the current user (delete-for-me).
+
+```kotlin
+class DeleteMessageUseCase {
+    suspend operator fun invoke(
+        conversationId: ConversationId,
+        messageId: String,
+        deleteForEveryone: Boolean,
+    ): MessageOperationResult
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `conversationId` | `ConversationId` | Conversation containing the message. |
+| `messageId` | `String` | ID of the message to delete. |
+| `deleteForEveryone` | `Boolean` | `true` to delete for all participants; `false` to delete only locally. |
+
+Associated assets are also deleted when `deleteForEveryone` is `true`.
+
+**Return type** — `MessageOperationResult` (see `SendTextMessageUseCase` for variants).
+
+</Accordion>
+
+<Accordion title="GetMessageByIdUseCase (getMessageById)">
+
+Fetches a single message by its conversation and message IDs.
+
+```kotlin
+class GetMessageByIdUseCase {
+    suspend operator fun invoke(
+        conversationId: ConversationId,
+        messageId: String,
+    ): Result
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `conversationId` | `ConversationId` | The conversation the message belongs to. |
+| `messageId` | `String` | The message's unique ID. |
+
+**Return type** — `GetMessageByIdUseCase.Result`
+
+| Variant | Description |
+|---|---|
+| `Success(message: Message)` | The full `Message` model. |
+| `Failure(cause: CoreFailure)` | Message not found or storage error. |
+
+</Accordion>
+
+<Accordion title="ObserveMessageByIdUseCase (observeMessageById)">
+
+Returns a `Flow` that emits the latest state of a single message whenever it changes in the local database.
+
+```kotlin
+class ObserveMessageByIdUseCase {
+    operator fun invoke(
+        conversationId: ConversationId,
+        messageId: String,
+    ): Flow<Message?>
+}
+```
+
+Emits `null` if the message is deleted or not found.
+
+</Accordion>
+
+<Accordion title="ToggleReactionUseCase (toggleReaction)">
+
+Adds or removes an emoji reaction on a message. If the current user has already reacted with the given emoji it is removed; otherwise it is added. The updated reaction set is sent to all conversation participants.
+
+```kotlin
+class ToggleReactionUseCase {
+    suspend operator fun invoke(
+        conversationId: ConversationId,
+        messageId: String,
+        reaction: String,
+    ): ToggleReactionResult
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `conversationId` | `ConversationId` | Conversation containing the message. |
+| `messageId` | `String` | The message to react to. |
+| `reaction` | `String` | Unicode emoji string (e.g. `"👍"`). |
+
+**Return type** — `ToggleReactionResult`
+
+| Variant | Description |
+|---|---|
+| `Success` | Reaction toggled and sync message sent. |
+| `Failure(failure: CoreFailure)` | Could not persist or send the reaction. |
+
+</Accordion>
+
+<Accordion title="ObserveMessageReactionsUseCase (observeMessageReactions)">
+
+Observes all emoji reactions for a specific message as a `Flow`.
+
+```kotlin
+class ObserveMessageReactionsUseCase {
+    operator fun invoke(
+        conversationId: ConversationId,
+        messageId: String,
+    ): Flow<List<MessageReaction>>
+}
+```
+
+Each `MessageReaction` contains the emoji string and the list of users who reacted with it.
+
+</Accordion>
+
+<Accordion title="MarkMessagesAsNotifiedUseCase (markMessagesAsNotified)">
+
+Marks conversation(s) as notified so that already-shown notifications are not re-surfaced.
+
+```kotlin
+class MarkMessagesAsNotifiedUseCase {
+    suspend operator fun invoke(
+        conversationsToUpdate: UpdateTarget,
+    ): Result
+}
+```
+
+**`UpdateTarget` variants**
+
+| Variant | Description |
+|---|---|
+| `AllConversations` | Mark every conversation as notified. |
+| `SingleConversation(conversationId, notifiedDate?)` | Mark one conversation. Optionally supply an `Instant` timestamp to avoid race conditions when new messages arrive during notification processing. |
+
+**Return type** — `Result` sealed class with `Success` and `Failure(storageFailure)`.
+
+</Accordion>
+
+<Accordion title="GetNotificationsUseCase (getNotifications)">
+
+Returns a cold `Flow` that emits a list of `LocalNotification` objects whenever new notifications become available. Combines message notifications, connection requests, and ephemeral notifications.
+
+```kotlin
+interface GetNotificationsUseCase {
+    suspend operator fun invoke(): Flow<List<LocalNotification>>
+}
+```
+
+The flow only emits non-empty lists. Use `MarkMessagesAsNotifiedUseCase` after displaying each batch to avoid re-showing them.
+
+</Accordion>
+
+<Accordion title="SendKnockUseCase (sendKnock)">
+
+Sends a knock (ping) message to a conversation.
+
+```kotlin
+class SendKnockUseCase {
+    suspend operator fun invoke(
+        conversationId: ConversationId,
+        hotKnock: Boolean,
+    ): MessageOperationResult
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `conversationId` | `ConversationId` | Target conversation. |
+| `hotKnock` | `Boolean` | Whether this is a "hot" (re-)knock in quick succession. |
+
+</Accordion>
+
+<Accordion title="SendLocationUseCase (sendLocation)">
+
+Sends a location message with geographic coordinates.
+
+```kotlin
+class SendLocationUseCase {
+    suspend operator fun invoke(
+        conversationId: ConversationId,
+        latitude: Float,
+        longitude: Float,
+        name: String,
+        zoom: Int,
+    ): MessageOperationResult
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `conversationId` | `ConversationId` | Target conversation. |
+| `latitude` | `Float` | WGS-84 latitude. |
+| `longitude` | `Float` | WGS-84 longitude. |
+| `name` | `String` | Display name for the location (e.g. city or address). |
+| `zoom` | `Int` | Map zoom level hint for rendering. |
+
+</Accordion>
+
+<Accordion title="RetryFailedMessageUseCase (retryFailedMessage)">
+
+Retries sending a message that previously failed.
+
+```kotlin
+class RetryFailedMessageUseCase {
+    suspend operator fun invoke(
+        messageId: String,
+        conversationId: ConversationId,
+    )
+}
+```
+
+Looks up the failed message in the local database and re-initiates the full send pipeline, including re-uploading any assets if necessary.
+
+</Accordion>
+
+<Accordion title="SearchMessagesInConversationUseCase (searchMessagesInConversation)">
+
+Searches messages within a single conversation by text content.
+
+```kotlin
+class SearchMessagesInConversationUseCase {
+    suspend operator fun invoke(
+        conversationId: ConversationId,
+        searchQuery: String,
+    ): MessageSearchResult
+}
+```
+
+Returns a paginated list of matching `Message` objects.
+
+</Accordion>
+
+<Accordion title="SearchMessagesGloballyUseCase (searchMessagesGlobally)">
+
+Searches messages across all conversations by text content.
+
+```kotlin
+class SearchMessagesGloballyUseCase {
+    suspend operator fun invoke(
+        searchQuery: String,
+    ): MessageSearchResult
+}
+```
+
+Returns a list of matching messages along with their conversation context.
+
+</Accordion>
+
+<Accordion title="SendInCallReactionUseCase (sendInCallReactionUseCase)">
+
+Sends an emoji reaction during an active call. These are ephemeral reactions shown in the call UI rather than persisted to the message history.
+
+```kotlin
+class SendInCallReactionUseCase {
+    suspend operator fun invoke(
+        conversationId: ConversationId,
+        emoji: String,
+    )
+}
+```
+
+See also `CallsScope.observeInCallReactions` for receiving these reactions.
+
+</Accordion>
+
+</AccordionGroup>

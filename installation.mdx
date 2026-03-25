@@ -1,0 +1,400 @@
+---
+title: "Installation"
+description: "Add Kalium to your Android, JVM, or iOS project"
+---
+
+Kalium is a Kotlin Multiplatform SDK. The steps below cover adding it to each
+supported platform.
+
+<Note>
+  JDK 21 is required for all platforms. Install it via your system package
+  manager (e.g., `openjdk-21-jdk` on Ubuntu) or a version manager such as
+  [SDKMAN](https://sdkman.io/).
+</Note>
+
+<Tabs>
+
+<Tab title="Android">
+
+## Android
+
+Kalium ships an Android-only AAR artifact (`logic-android-aar`) built against
+the platform-specific CoreCrypto library.
+
+### Build the AAR
+
+```bash
+./gradlew :logic:bundleAndroidMainAar -PUSE_UNIFIED_CORE_CRYPTO=false
+```
+
+Each GitHub release also publishes pre-built artifacts alongside SHA-256
+manifests (`logic-android-aar-SHA256SUMS.txt`) and build-provenance bundles
+(`logic-android-aar-provenance-bundle.json`) for supply-chain verification.
+
+### Gradle dependency
+
+<CodeGroup>
+
+```kotlin Kotlin DSL
+// settings.gradle.kts — add your Maven repository if hosting the AAR internally
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+        // maven { url = uri("https://your.repo/") }
+    }
+}
+
+// app/build.gradle.kts
+dependencies {
+    implementation("com.wire.kalium:logic:<version>")
+}
+```
+
+```groovy Groovy DSL
+// app/build.gradle
+dependencies {
+    implementation 'com.wire.kalium:logic:<version>'
+}
+```
+
+</CodeGroup>
+
+### Compile-time properties
+
+Add the following to your `gradle.properties`:
+
+```properties
+# Required — controls in-memory cache scope for UserStorageProvider
+# and UserAuthenticatedNetworkProvider.
+# LOCAL: each provider instance has its own cache.
+# GLOBAL: all provider instances share a process-global cache.
+kalium.providerCacheScope=LOCAL
+
+# Use platform-specific crypto artifacts on Android (default)
+USE_UNIFIED_CORE_CRYPTO=false
+```
+
+### Build requirements
+
+- Android Gradle Plugin 9.0+
+- `minSdk` 26 or higher is recommended (disabling `shouldEncryptData` on API
+  levels below 30 will crash at runtime)
+- The `desugar_jdk_libs` desugaring library is included transitively
+
+### Initializing on Android
+
+```kotlin
+import android.content.Context
+import com.wire.kalium.logic.CoreLogic
+import com.wire.kalium.logic.featureFlags.KaliumConfigs
+
+class MyApplication : Application() {
+    val coreLogic: CoreLogic by lazy {
+        CoreLogic(
+            userAgent = "MyApp/1.0",
+            appContext = this,
+            rootPath = filesDir.absolutePath,
+            kaliumConfigs = KaliumConfigs()
+        )
+    }
+}
+```
+
+</Tab>
+
+<Tab title="JVM">
+
+## JVM
+
+Kalium can run on any JVM 21+ host (Linux, macOS, Windows) using the KMP
+bundle.
+
+### Build the JVM jar
+
+```bash
+./gradlew :logic:jvmJar -PUSE_UNIFIED_CORE_CRYPTO=true
+```
+
+The KMP bundle artifact (`logic-kmp`) covers Android, JVM, and iOS in one
+publication:
+
+```bash
+./gradlew :logic:bundleAndroidMainAar :logic:jvmJar :logic:allMetadataJar \
+    :logic:sourcesJar :logic:assembleKaliumLogicReleaseXCFramework \
+    -PUSE_UNIFIED_CORE_CRYPTO=true
+```
+
+### Gradle dependency
+
+<CodeGroup>
+
+```kotlin Kotlin DSL
+dependencies {
+    implementation("com.wire.kalium:logic:<version>")
+}
+```
+
+```groovy Groovy DSL
+dependencies {
+    implementation 'com.wire.kalium:logic:<version>'
+}
+```
+
+</CodeGroup>
+
+### Compile-time properties
+
+```properties
+# gradle.properties
+kalium.providerCacheScope=LOCAL
+USE_UNIFIED_CORE_CRYPTO=true
+```
+
+### Native libraries
+
+Kalium's calling and cryptography layers (`libsodium`, `cryptobox-c`,
+`cryptobox4j`, and AVS) are native shared libraries. You must tell the JVM
+where to find them at runtime:
+
+```bash
+# Build native libs from source (requires make)
+make  # outputs to ./native/libs
+
+# Pass the path when running any JVM task
+./gradlew jvmTest -Djava.library.path=./native/libs
+
+# Or when launching a fat JAR directly
+java -Djava.library.path=./native/libs -jar myapp.jar
+```
+
+On macOS 12, run `make` from the project root to compile the dependencies from
+source. The output is written to `$PROJECT_ROOT/native/libs`.
+
+### Initializing on JVM
+
+```kotlin
+import com.wire.kalium.logic.CoreLogic
+import com.wire.kalium.logic.featureFlags.KaliumConfigs
+
+val coreLogic = CoreLogic(
+    rootPath = System.getProperty("user.home") + "/.myapp/kalium",
+    kaliumConfigs = KaliumConfigs(),
+    userAgent = "MyApp/1.0"
+)
+```
+
+You can also enable in-memory storage (useful for tests or ephemeral sessions):
+
+```kotlin
+val coreLogic = CoreLogic(
+    rootPath = "/tmp/kalium",
+    kaliumConfigs = KaliumConfigs(),
+    userAgent = "MyApp/1.0",
+    useInMemoryStorage = true
+)
+```
+
+</Tab>
+
+<Tab title="iOS">
+
+## iOS
+
+<Warning>
+  Building Kalium for iOS requires **macOS on Apple Silicon**. Intel Macs are
+  not supported.
+</Warning>
+
+### Requirements
+
+- macOS Apple Silicon (M1 or later)
+- JDK 21
+- Xcode with command-line tools (`xcode-select --install`)
+- CocoaPods (optional, for framework integration via podspec)
+
+### Set `USE_UNIFIED_CORE_CRYPTO=true`
+
+iOS targets require the unified `core-crypto-kmp` artifact. Set this in
+`gradle.properties` or pass it on every Gradle invocation:
+
+```properties
+# gradle.properties
+USE_UNIFIED_CORE_CRYPTO=true
+kalium.providerCacheScope=LOCAL
+```
+
+```bash
+# Or per-command
+./gradlew :logic:linkDebugFrameworkIosArm64 -PUSE_UNIFIED_CORE_CRYPTO=true
+```
+
+### Build the framework
+
+```bash
+# Debug framework — physical device
+./gradlew :logic:linkDebugFrameworkIosArm64 -PUSE_UNIFIED_CORE_CRYPTO=true
+
+# Debug framework — iOS Simulator on Apple Silicon
+./gradlew :logic:linkDebugFrameworkIosSimulatorArm64 -PUSE_UNIFIED_CORE_CRYPTO=true
+
+# Release frameworks
+./gradlew :logic:linkReleaseFrameworkIosArm64 -PUSE_UNIFIED_CORE_CRYPTO=true
+./gradlew :logic:linkReleaseFrameworkIosSimulatorArm64 -PUSE_UNIFIED_CORE_CRYPTO=true
+```
+
+The built framework is placed at:
+
+```
+logic/build/bin/<target>/debugFramework/logic.framework
+logic/build/bin/<target>/releaseFramework/logic.framework
+```
+
+### Create an XCFramework
+
+To distribute a single bundle that supports both physical devices and the
+simulator:
+
+```bash
+# Build both release frameworks first
+./gradlew :logic:linkReleaseFrameworkIosArm64 \
+          :logic:linkReleaseFrameworkIosSimulatorArm64 \
+          -PUSE_UNIFIED_CORE_CRYPTO=true
+
+# Create the XCFramework
+xcodebuild -create-xcframework \
+    -framework logic/build/bin/iosArm64/releaseFramework/logic.framework \
+    -framework logic/build/bin/iosSimulatorArm64/releaseFramework/logic.framework \
+    -output logic/build/logic.xcframework
+```
+
+### Integrate with Xcode (manual)
+
+<Steps>
+
+<Step title="Add the framework to your target">
+
+In Xcode, navigate to your target's **General** tab → **Frameworks, Libraries,
+and Embedded Content** → click **+** → **Add Other…** → **Add Files…**.
+
+Select `logic.framework` (or `logic.xcframework`) and click **Add**.
+
+Set **Embed** to **Embed & Sign**.
+
+</Step>
+
+<Step title="Add a framework search path">
+
+In **Build Settings**, add:
+
+```
+FRAMEWORK_SEARCH_PATHS = $(PROJECT_DIR)/Frameworks/kalium/logic/build/bin/$(CURRENT_ARCH)/debugFramework
+```
+
+</Step>
+
+<Step title="Add an automatic build phase (recommended)">
+
+In **Build Phases** → **+** → **New Run Script Phase**, move it before
+"Compile Sources", and add:
+
+```bash
+#!/bin/bash
+set -e
+
+KALIUM_DIR="${PROJECT_DIR}/Frameworks/kalium"
+cd "$KALIUM_DIR"
+
+if [ "$PLATFORM_NAME" = "iphonesimulator" ]; then
+    TARGET="iosSimulatorArm64"
+else
+    TARGET="iosArm64"
+fi
+
+if [ "$CONFIGURATION" = "Release" ]; then
+    BUILD_TYPE="Release"
+else
+    BUILD_TYPE="Debug"
+fi
+
+./gradlew :logic:link${BUILD_TYPE}Framework${TARGET^} \
+    --no-daemon -q -PUSE_UNIFIED_CORE_CRYPTO=true
+
+FRAMEWORK_SRC="$KALIUM_DIR/logic/build/bin/$TARGET/${BUILD_TYPE,,}Framework/logic.framework"
+FRAMEWORK_DST="${BUILT_PRODUCTS_DIR}/logic.framework"
+
+if [ -d "$FRAMEWORK_SRC" ]; then
+    rm -rf "$FRAMEWORK_DST"
+    cp -R "$FRAMEWORK_SRC" "$FRAMEWORK_DST"
+fi
+```
+
+Set the input file to `$(PROJECT_DIR)/Frameworks/kalium/logic/src/` and the
+output file to `$(BUILT_PRODUCTS_DIR)/logic.framework` for incremental builds.
+
+</Step>
+
+<Step title="Import in Swift">
+
+```swift
+import KaliumLogic
+
+// Kotlin classes are accessible via their full package path.
+```
+
+</Step>
+
+</Steps>
+
+### Using Kalium as a Git submodule
+
+```bash
+cd /path/to/your/ios-project
+git submodule add https://github.com/wireapp/kalium.git Frameworks/kalium
+git submodule update --init --recursive
+```
+
+Then follow the Xcode integration steps above, pointing paths at
+`Frameworks/kalium/`.
+
+</Tab>
+
+</Tabs>
+
+---
+
+## Compile-time flags
+
+Kalium exposes two Gradle properties that must be set in your `gradle.properties`
+(or passed via `-P` on the command line).
+
+### `USE_UNIFIED_CORE_CRYPTO`
+
+| Value | Behavior |
+|-------|----------|
+| `false` (default) | Uses platform-specific crypto artifacts (`core-crypto-android`, `core-crypto-jvm`). Required for the `logic-android-aar` artifact. |
+| `true` | Uses the unified `core-crypto-kmp` artifact. Required for iOS, JavaScript, and the `logic-kmp` bundle. |
+
+```bash
+# Enable unified crypto
+./gradlew <task> -PUSE_UNIFIED_CORE_CRYPTO=true
+```
+
+### `kalium.providerCacheScope`
+
+Controls the in-memory cache scope for `UserStorageProvider` and
+`UserAuthenticatedNetworkProvider`. This property has **no Kalium default**;
+consumer builds must set it explicitly.
+
+| Value | Behavior |
+|-------|----------|
+| `LOCAL` | Each provider instance owns its own cache map. |
+| `GLOBAL` | All provider instances share a single process-global cache map. |
+
+```bash
+# Set to LOCAL (recommended for most apps)
+./gradlew <task> -Pkalium.providerCacheScope=LOCAL
+```
+
+Any new provider-level in-memory cache added in the future should reuse this
+flag rather than introduce a new compile-time property.

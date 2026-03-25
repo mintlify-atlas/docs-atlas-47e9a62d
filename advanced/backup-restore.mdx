@@ -1,0 +1,256 @@
+---
+title: 'Backup and restore'
+description: Export and import encrypted conversation history with Kalium's backup system.
+keywords: ['backup', 'restore', 'encryption', 'multiplatform', 'wire backup']
+---
+
+## Overview
+
+Kalium exposes backup and restore functionality through `BackupScope`, accessible from the user session. The scope wires together use cases for creating, verifying, and restoring backups, as well as managing cryptographic state snapshots.
+
+```kotlin
+// Access via your authenticated session
+val backupScope: BackupScope = userSession.backup
+```
+
+`BackupScope` exposes the following public members:
+
+| Member | Type | Description |
+|---|---|---|
+| `create` | `CreateBackupUseCase` | Creates a legacy Wire (Android-format) backup |
+| `verify` | `VerifyBackupUseCase` | Inspects a backup file without restoring it |
+| `restore` | `RestoreBackupUseCase` | Imports a backup into the current user database |
+| `backupAndUploadCryptoState` | `BackupAndUploadCryptoStateUseCase` | Backs up the MLS crypto state and uploads it remotely |
+| `restoreCryptoState` | `RestoreCryptoStateUseCase` | Downloads and applies a previously uploaded crypto state |
+| `setLastDeviceId` | `SetLastDeviceIdUseCase` | Records the last known device ID for crypto state tracking |
+
+## Backup formats
+
+Kalium supports two backup formats:
+
+<AccordionGroup>
+  <Accordion title="Legacy Wire backup (Android format)">
+    Produced by `CreateBackupUseCase`. This is the original Wire backup format — a ZIP archive containing a metadata JSON file and a plain-text export of the user SQLite database. The archive can optionally be encrypted using ChaCha20 with a user-supplied passphrase.
+
+    - File extensions inside the ZIP: `.db`, `.json`, `.cc20` (encrypted)
+    - Identified by `BackupFileFormat.ANDROID` from `VerifyBackupUseCase`
+  </Accordion>
+  <Accordion title="Multiplatform (MP) backup">
+    Produced by `CreateMPBackupUseCase`. A newer cross-platform format that exports users, conversations, messages, and reactions using the `com.wire.backup` library. Supports optional password encryption and includes a progress callback.
+
+    - Identified by `BackupFileFormat.MULTIPLATFORM` from `VerifyBackupUseCase`
+    - Required for cross-platform restore scenarios
+  </Accordion>
+</AccordionGroup>
+
+## Creating a backup
+
+### Legacy Wire backup
+
+```kotlin
+interface CreateBackupUseCase {
+    /**
+     * Creates a compressed backup file containing a metadata JSON file
+     * and the current user database state. Encrypted when [password] is non-empty.
+     */
+    suspend operator fun invoke(password: String): CreateBackupResult
+}
+```
+
+`CreateBackupResult` is a sealed class:
+
+```kotlin
+sealed class CreateBackupResult {
+    data class Success(val backupFilePath: Path, val backupFileName: String) : CreateBackupResult()
+    data class Failure(val coreFailure: CoreFailure) : CreateBackupResult()
+}
+```
+
+<Steps>
+  <Step title="Call the use case">
+    Pass an empty string for an unencrypted backup, or a non-empty password to enable ChaCha20 encryption.
+
+    ```kotlin
+    val result = backupScope.create(password = "correct-horse-battery-staple")
+    ```
+  </Step>
+  <Step title="Handle the result">
+    ```kotlin
+    when (result) {
+        is CreateBackupResult.Success -> {
+            val path = result.backupFilePath
+            val name = result.backupFileName
+            // Share or store the file at `path`
+        }
+        is CreateBackupResult.Failure -> {
+            // Inspect result.coreFailure
+        }
+    }
+    ```
+  </Step>
+</Steps>
+
+<Warning>
+  If a password is set on a backup, the same password **must** be supplied when restoring. There is no recovery mechanism — a lost password means the backup cannot be decrypted.
+</Warning>
+
+### Multiplatform backup
+
+```kotlin
+interface CreateMPBackupUseCase {
+    /**
+     * Creates a compressed backup in the multiplatform format.
+     * [onProgress] is called with a value in [0.0, 1.0] as messages are exported.
+     */
+    suspend operator fun invoke(
+        password: String,
+        onProgress: (Float) -> Unit
+    ): CreateBackupResult
+}
+```
+
+```kotlin
+val result = backupScope.createMP(
+    password = "",
+    onProgress = { fraction -> updateProgressBar(fraction) }
+)
+```
+
+## Restoring a backup
+
+```kotlin
+interface RestoreBackupUseCase {
+    /**
+     * Restores a valid backup file into the current database,
+     * merging with existing data where there is overlap.
+     *
+     * @param backupFilePath Absolute path to the compressed backup file.
+     * @param password Decryption password, or null for unencrypted backups.
+     */
+    suspend operator fun invoke(
+        backupFilePath: Path,
+        password: String?
+    ): RestoreBackupResult
+}
+```
+
+The result type `RestoreBackupResult` includes both success and typed failure cases:
+
+```kotlin
+sealed class RestoreBackupResult {
+    object Success : RestoreBackupResult()
+
+    data class Failure(
+        val failure: BackupRestoreFailure
+    ) : RestoreBackupResult()
+
+    sealed class BackupRestoreFailure {
+        object InvalidUserId : BackupRestoreFailure()         // backup belongs to a different user
+        object InvalidPassword : BackupRestoreFailure()       // wrong decryption password
+        data class IncompatibleBackup(val message: String) : BackupRestoreFailure()
+        data class DecryptionFailure(val message: String) : BackupRestoreFailure()
+        data class BackupIOFailure(val message: String) : BackupRestoreFailure()
+    }
+}
+```
+
+<Steps>
+  <Step title="Verify the backup file first">
+    Use `VerifyBackupUseCase` to determine the format and whether a password is needed before attempting a restore.
+
+    ```kotlin
+    val verifyResult = backupScope.verify(backupFilePath)
+    ```
+
+    ```kotlin
+    sealed class VerifyBackupResult {
+        data class Success(
+            val format: BackupFileFormat, // ANDROID or MULTIPLATFORM
+            val isEncrypted: Boolean
+        ) : VerifyBackupResult()
+
+        sealed class Failure : VerifyBackupResult() {
+            object InvalidBackupFile : Failure()
+            data class UnsupportedVersion(val version: String) : Failure()
+            data class Generic(val error: CoreFailure) : Failure()
+            object InvalidUserId : Failure()  // backup belongs to a different account
+        }
+    }
+    ```
+  </Step>
+  <Step title="Prompt for password if needed">
+    ```kotlin
+    val password: String? = when (verifyResult) {
+        is VerifyBackupResult.Success ->
+            if (verifyResult.isEncrypted) promptUserForPassword() else null
+        is VerifyBackupResult.Failure -> return handleVerifyFailure(verifyResult)
+    }
+    ```
+  </Step>
+  <Step title="Restore the backup">
+    ```kotlin
+    val restoreResult = backupScope.restore(
+        backupFilePath = backupFilePath,
+        password = password
+    )
+
+    when (restoreResult) {
+        RestoreBackupResult.Success -> showSuccessMessage()
+        is RestoreBackupResult.Failure -> handleRestoreFailure(restoreResult.failure)
+    }
+    ```
+  </Step>
+</Steps>
+
+<Warning>
+  Restoring a backup from a **different user account** will fail with `InvalidUserId`. The backup's `userId` field is validated against the currently logged-in user.
+</Warning>
+
+## Backup metadata
+
+Each legacy Wire backup contains a `backup_metadata.json` file. The fields map to the internal `BackupMetadata` model:
+
+| Field | Type | Description |
+|---|---|---|
+| `platform` | `String` | Source platform, e.g. `"Android"`, `"Web"` |
+| `version` | `String` | Backup format version from `BackupCoder.version` |
+| `user_id` | `String` | Fully qualified user ID of the backup owner |
+| `creation_time` | `String` | ISO-8601 timestamp when the backup was created |
+| `client_id` | `String?` | Client ID that created the backup; `null` if unavailable |
+
+## Crypto state backup
+
+`BackupAndUploadCryptoStateUseCase` creates an unencrypted snapshot of the MLS cryptographic database and uploads it to the Wire backend, associated with the current client ID. This is separate from a conversation-history backup.
+
+```kotlin
+interface BackupAndUploadCryptoStateUseCase {
+    suspend operator fun invoke(): BackupAndUploadCryptoStateResult
+}
+
+sealed class BackupAndUploadCryptoStateResult {
+    object Success : BackupAndUploadCryptoStateResult()
+    data class Failure(val error: CoreFailure) : BackupAndUploadCryptoStateResult()
+}
+```
+
+```kotlin
+when (val result = backupScope.backupAndUploadCryptoState()) {
+    BackupAndUploadCryptoStateResult.Success -> { /* uploaded */ }
+    is BackupAndUploadCryptoStateResult.Failure -> { /* handle error */ }
+}
+```
+
+To restore a previously uploaded crypto state on a new device:
+
+```kotlin
+backupScope.restoreCryptoState()
+```
+
+## Backup verification tool
+
+The `:tools:backup-verification` Gradle module provides a standalone CLI for checking backup file integrity outside of the SDK. It is useful for debugging and QA workflows.
+
+```bash
+# Build and run the verification tool
+./gradlew :tools:backup-verification:run --args="path/to/backup.zip"
+```

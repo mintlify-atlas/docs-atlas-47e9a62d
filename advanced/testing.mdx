@@ -1,0 +1,219 @@
+---
+title: 'Testing'
+description: Write unit and integration tests for code that uses Kalium.
+keywords: ['testing', 'Mockative', 'Turbine', 'unit tests', 'Robolectric', 'code coverage']
+---
+
+## Testing frameworks
+
+Kalium uses the following test frameworks across its modules:
+
+| Framework | Purpose |
+|---|---|
+| [Mockative](https://github.com/mockative/mockative) | Mocking interfaces (`@Mock`) and classes (`@Mockable`) in Kotlin Multiplatform |
+| [Turbine](https://github.com/cashapp/turbine) | Testing `Flow` emissions with `test {}` blocks |
+| [Robolectric](https://robolectric.org) | Android SDK simulation for `androidUnitTest` source sets |
+| JUnit 4 | Test runner on JVM and Android |
+
+## Test modules
+
+Kalium ships dedicated modules with pre-built fakes and fixtures:
+
+<AccordionGroup>
+  <Accordion title=":test:mocks — network model mocks">
+    Contains ready-made fake implementations of network response models. Use these in tests that exercise the network layer without making real HTTP requests.
+
+    ```kotlin
+    // In your test module's build.gradle.kts
+    dependencies {
+        testImplementation(project(":test:mocks"))
+    }
+    ```
+  </Accordion>
+  <Accordion title=":test:data-mocks — data layer mocks">
+    Provides fakes for repositories and data-layer interfaces. Useful when testing use cases in isolation from real repository implementations.
+
+    ```kotlin
+    dependencies {
+        testImplementation(project(":test:data-mocks"))
+    }
+    ```
+  </Accordion>
+  <Accordion title=":data:persistence-test — in-memory database">
+    Supplies an in-memory SQLDelight database configured identically to the production database, including migrations. Use this when your test exercises real database queries.
+
+    ```kotlin
+    dependencies {
+        testImplementation(project(":data:persistence-test"))
+    }
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Writing tests
+
+### Source set placement
+
+Place tests in `commonTest` wherever possible so they run on all platforms. Move to a platform-specific source set only when the behaviour under test is platform-specific:
+
+| Source set | When to use |
+|---|---|
+| `commonTest` | Logic that is platform-agnostic (most use cases, repositories, mappers) |
+| `jvmTest` | JVM-only behaviour, or tests that require native libraries |
+| `androidUnitTest` | Android-specific APIs or Robolectric-dependent tests |
+
+### Mocking with Mockative
+
+```kotlin
+// Mark an interface or class for mocking
+@Mock
+interface UserRepository {
+    suspend fun getSelfUser(): Either<CoreFailure, SelfUser>
+}
+
+// Use in a test
+class LoginUseCaseTest {
+    @Mock
+    val userRepository = mock(classOf<UserRepository>())
+
+    @Test
+    fun `given valid credentials, when login is called, then success is returned`() = runTest {
+        given(userRepository)
+            .suspendFunction(UserRepository::getSelfUser)
+            .whenInvoked()
+            .thenReturn(Either.Right(fakeSelfUser))
+
+        // ...
+    }
+}
+```
+
+### Testing Flows with Turbine
+
+```kotlin
+@Test
+fun `given new message arrives, then flow emits updated count`() = runTest {
+    val repository = FakeMessageRepository()
+
+    repository.observeUnreadCount().test {
+        assertEquals(0, awaitItem())
+        repository.insert(fakeMessage)
+        assertEquals(1, awaitItem())
+        cancelAndIgnoreRemainingEvents()
+    }
+}
+```
+
+## Running tests
+
+<CodeGroup>
+
+```bash JVM
+# Requires native AVS libraries
+./gradlew jvmTest -Djava.library.path=./native/libs
+
+# Single module
+./gradlew :logic:jvmTest -Djava.library.path=./native/libs
+```
+
+```bash Android
+# All modules
+./gradlew testDebugUnitTest
+
+# Only modules affected by recent changes
+./gradlew androidUnitOnlyAffectedTest
+
+# Single module
+./gradlew :logic:testDebugUnitTest
+```
+
+```bash iOS
+# Requires macOS Apple Silicon and unified CoreCrypto
+./gradlew iosSimulatorArm64Test -PUSE_UNIFIED_CORE_CRYPTO=true
+
+# Single module
+./gradlew :core:cryptography:iosSimulatorArm64Test -PUSE_UNIFIED_CORE_CRYPTO=true
+
+# Only affected modules
+./gradlew iOSOnlyAffectedTest -PUSE_UNIFIED_CORE_CRYPTO=true
+```
+
+```bash JavaScript
+./gradlew jsTest -PUSE_UNIFIED_CORE_CRYPTO=true
+```
+
+</CodeGroup>
+
+### Running a single test class or method
+
+```bash
+# Single test class
+./gradlew :logic:jvmTest \
+  --tests "com.wire.kalium.logic.feature.auth.LoginUseCaseTest" \
+  -Djava.library.path=./native/libs
+
+# Single test method (wildcard supported)
+./gradlew :logic:jvmTest \
+  --tests "com.wire.kalium.logic.feature.auth.LoginUseCaseTest.givenEmailHasLeadingOrTrailingSpaces*" \
+  -Djava.library.path=./native/libs
+```
+
+### All unit tests with aggregated report
+
+```bash
+./gradlew runAllUnitTests
+./gradlew aggregateTestResults   # produces a combined HTML report
+```
+
+## Code coverage
+
+Kalium uses [Kover](https://github.com/Kotlin/kotlinx-kover) for coverage on JVM targets.
+
+```bash
+./gradlew jvmTest koverXmlReport -Djava.library.path=./native/libs
+```
+
+The XML report is written to `build/reports/kover/report.xml` in each module. Use this with CI coverage tools (Codecov, SonarQube, etc.).
+
+## Detekt static analysis
+
+Kalium enforces code quality with [Detekt](https://detekt.dev). Run it before opening a pull request:
+
+```bash
+./gradlew detekt
+```
+
+Configuration and baseline files live in the `detekt/` directory:
+
+- `detekt/detekt.yml` — rule configuration
+- `detekt/baseline.xml` — known violations excluded from CI
+- `detekt-rules/build/libs/detekt-rules.jar` — custom rules
+
+### Setting up Detekt in IntelliJ IDEA
+
+<Steps>
+  <Step title="Install the Detekt plugin">
+    Open **Settings → Plugins**, search for _Detekt_, and install it.
+  </Step>
+  <Step title="Configure the plugin">
+    Navigate to **Settings → Tools → Detekt** and set:
+
+    - **Configuration Files**: `$PROJECT_ROOT/detekt/detekt.yml`
+    - **Baseline File**: `$PROJECT_ROOT/detekt/baseline.xml`
+    - **Plugin Jars**: `$PROJECT_ROOT/detekt-rules/build/libs/detekt-rules.jar`
+  </Step>
+  <Step title="Build the custom rules jar">
+    The plugin jar must be built before the IDE can load it:
+
+    ```bash
+    ./gradlew :detekt-rules:build
+    ```
+  </Step>
+  <Step title="Restart IntelliJ IDEA">
+    Restart the IDE to pick up the new plugin configuration. Detekt violations will now appear inline in the editor.
+  </Step>
+</Steps>
+
+<Tip>
+  If a violation is a known false-positive or pre-existing issue, add it to `detekt/baseline.xml` rather than suppressing it inline. This keeps the suppression visible and reviewable.
+</Tip>

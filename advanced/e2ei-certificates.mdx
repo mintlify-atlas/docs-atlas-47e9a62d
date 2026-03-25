@@ -1,0 +1,217 @@
+---
+title: 'End-to-End Identity (E2EI)'
+description: Enroll E2EI certificates for verifiable user identity and manage certificate lifecycle.
+keywords: ['e2ei', 'end-to-end identity', 'ACME', 'certificate', 'MLS', 'X.509']
+---
+
+## What is E2EI?
+
+End-to-End Identity (E2EI) adds certificate-based identity verification on top of the MLS (Messaging Layer Security) protocol. Each client holds an X.509 certificate issued by a Wire-operated ACME CA, binding the user's Wire handle and display name to their MLS credential.
+
+With E2EI enabled, every MLS conversation carries a `VerificationStatus` that reflects whether all participants hold valid, non-revoked certificates:
+
+| Status | Meaning |
+|---|---|
+| `VERIFIED` | All members hold valid X.509 certificates |
+| `NOT_VERIFIED` | One or more members lack a valid certificate |
+| `DEGRADED` | Conversation was previously verified but a member's certificate has since expired or been revoked |
+
+<Note>
+  E2EI requires MLS to be enabled for the team. Attempting to enroll when MLS is not configured will return `InitialEnrollmentResult.Failure.E2EIDisabled`.
+</Note>
+
+## Certificate lifecycle
+
+Certificates are issued by a Wire ACME server using an OAuth 2.0 / DPoP-based challenge flow. The flow requires the client to complete both a DPoP (Demonstrating Proof of Possession) challenge and an OIDC (OpenID Connect) challenge before the CA issues a certificate.
+
+Certificate states are represented by `MLSClientE2EIStatus`:
+
+```kotlin
+enum class MLSClientE2EIStatus {
+    VALID,         // Certificate is current and trusted
+    EXPIRED,       // Certificate has passed its notAfter date
+    REVOKED,       // Certificate has been revoked by the CA
+    NOT_ACTIVATED  // Client uses Basic (non-X.509) credentials
+}
+```
+
+## Enrolling a certificate
+
+`EnrollE2EIUseCase` drives the two-phase enrollment flow.
+
+```kotlin
+interface EnrollE2EIUseCase {
+    suspend fun initialEnrollment(
+        isNewClientRegistration: Boolean = false
+    ): InitialEnrollmentResult
+
+    suspend fun finalizeEnrollment(
+        idToken: String,
+        oAuthState: String,
+        initializationResult: E2EIEnrollmentResult.Initialized
+    ): FinalizeEnrollmentResult
+}
+```
+
+<Steps>
+  <Step title="Start the enrollment">
+    Call `initialEnrollment` to fetch ACME directories, create a new ACME order, and obtain the OAuth challenge parameters.
+
+    ```kotlin
+    val enrollUseCase: EnrollE2EIUseCase = userSession.e2ei.enrollE2EI
+
+    val initResult = enrollUseCase.initialEnrollment(isNewClientRegistration = false)
+    ```
+
+    On success, `InitialEnrollmentResult.Success` carries an `E2EIEnrollmentResult.Initialized` object:
+
+    ```kotlin
+    data class Initialized(
+        val target: String,          // OAuth authorization endpoint URL
+        val oAuthClaims: JsonObject, // Claims required by the ACME server
+        val lastNonce: Nonce,
+        val orderLocation: String,
+        val dPopAuthorizations: NewAcmeAuthz,
+        val oidcAuthorizations: NewAcmeAuthz,
+        val isNewClientRegistration: Boolean
+    ) : E2EIEnrollmentResult
+    ```
+  </Step>
+  <Step title="Complete the OAuth flow">
+    Open `initializationResult.target` in a web view or browser. Present the user with the Wire identity provider login. When the redirect completes, extract the `idToken` and `oAuthState` from the OAuth callback.
+
+    ```kotlin
+    val idToken: String = extractIdTokenFromCallback(oauthRedirectUrl)
+    val oAuthState: String = extractStateFromCallback(oauthRedirectUrl)
+    ```
+  </Step>
+  <Step title="Finalize enrollment">
+    Pass the tokens back to Kalium to validate the DPoP and OIDC challenges, finalize the ACME order, and rotate MLS keys across existing conversations.
+
+    ```kotlin
+    val finalResult = enrollUseCase.finalizeEnrollment(
+        idToken = idToken,
+        oAuthState = oAuthState,
+        initializationResult = (initResult as InitialEnrollmentResult.Success).initializationResult
+    )
+    ```
+  </Step>
+  <Step title="Handle the outcome">
+    ```kotlin
+    when (finalResult) {
+        is FinalizeEnrollmentResult.Success -> {
+            // finalResult.certificate contains the PEM-encoded X.509 certificate
+        }
+        is FinalizeEnrollmentResult.Failure.OAuthError ->
+            showError("OAuth error: ${finalResult.reason}")
+        FinalizeEnrollmentResult.Failure.InvalidChallenge ->
+            showError("ACME challenge validation failed")
+        is FinalizeEnrollmentResult.Failure.Generic ->
+            showError("Enrollment failed: ${finalResult.e2EIFailure}")
+    }
+    ```
+  </Step>
+</Steps>
+
+## Reading certificate identity
+
+Use `GetMLSClientIdentityUseCase` to read the current E2EI identity for any client by its `ClientId`.
+
+```kotlin
+interface GetMLSClientIdentityUseCase {
+    suspend operator fun invoke(clientId: ClientId): GetMLSClientIdentityResult
+}
+
+sealed class GetMLSClientIdentityResult {
+    data class Success(val identity: MLSClientIdentity) : GetMLSClientIdentityResult()
+
+    sealed class Failure : GetMLSClientIdentityResult() {
+        object IdentityNotFound : Failure()
+        object E2EINotAvailable : Failure()  // no shared MLS conversation with this user
+        data class Generic(val coreFailure: CoreFailure) : Failure()
+    }
+}
+```
+
+`MLSClientIdentity` exposes the full certificate detail:
+
+```kotlin
+data class MLSClientIdentity(
+    val clientId: QualifiedClientID,
+    val e2eiStatus: MLSClientE2EIStatus, // VALID, EXPIRED, REVOKED, NOT_ACTIVATED
+    val thumbprint: String,
+    val credentialType: MLSCredentialsType, // X509 or BASIC
+    val x509Identity: X509Identity?         // null for Basic credentials
+)
+
+data class X509Identity(
+    val handle: Handle,         // Wire handle (scheme, handle, domain)
+    val displayName: String,
+    val domain: String,
+    val serialNumber: String,
+    val certificate: String,    // PEM-encoded certificate chain
+    val notBefore: Instant,
+    val notAfter: Instant
+)
+```
+
+## Observing certificate revocation
+
+`ObserveCertificateRevocationForSelfClientUseCase` checks whether the self client's certificate has been revoked and stores a flag that your UI can observe to prompt the user.
+
+```kotlin
+internal interface ObserveCertificateRevocationForSelfClientUseCase {
+    suspend operator fun invoke()
+}
+```
+
+When the self client's `e2eiStatus` is `REVOKED`, the use case calls `userConfigRepository.setShouldNotifyForRevokedCertificate(true)`. Observe this flag to display an in-app banner prompting re-enrollment.
+
+## Syncing ACME certificates
+
+`ACMECertificatesSyncUseCase` refreshes the federation trust anchors and intermediate CA certificates from the ACME server. This is called automatically during sync but can be triggered manually.
+
+```kotlin
+internal interface ACMECertificatesSyncUseCase {
+    suspend operator fun invoke()
+}
+```
+
+It is a no-op when E2EI is not enabled for the team (`IsE2EIEnabledUseCase` returns `false`).
+
+## MLS verification status
+
+`FetchMLSVerificationStatusUseCase` re-evaluates the `VerificationStatus` for an MLS group after an epoch change. It:
+
+1. Reads the group state from CoreCrypto.
+2. Fetches the `WireIdentity` for every group member.
+3. Validates display name and handle against stored user records.
+4. Persists the new `VerificationStatus` and adds a system message if the conversation moves to `VERIFIED` or `DEGRADED`.
+
+```kotlin
+internal interface FetchMLSVerificationStatusUseCase {
+    suspend operator fun invoke(groupId: GroupID)
+}
+```
+
+This use case is invoked automatically by the epoch-change event handler. You do not typically need to call it directly.
+
+## Certificate Revocation List (CRL)
+
+`CheckCrlRevocationListUseCase` iterates over all stored CRL URLs and re-fetches any that have expired (or all of them when `forceUpdate = true`).
+
+```kotlin
+class CheckCrlRevocationListUseCase {
+    suspend operator fun invoke(forceUpdate: Boolean)
+}
+```
+
+```kotlin
+// Force a full CRL refresh on app foreground
+userSession.e2ei.checkCrlRevocationList(forceUpdate = true)
+
+// Only refresh expired entries (normal periodic check)
+userSession.e2ei.checkCrlRevocationList(forceUpdate = false)
+```
+
+Expiration timestamps are stored in `CertificateRevocationListRepository` and compared against `Clock.System.now()`. Updated expiration times returned by the ACME server are persisted after each successful check.

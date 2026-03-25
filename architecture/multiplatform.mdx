@@ -1,0 +1,241 @@
+---
+title: "Multiplatform targets"
+description: "How Kalium uses Kotlin Multiplatform with expect/actual declarations across Android, JVM, iOS, and JS."
+---
+
+Kalium is a [Kotlin Multiplatform](https://kotlinlang.org/docs/multiplatform.html) (KMP) library. The vast majority of the SDK—all business logic, error handling, data models, and use cases—lives in `commonMain` and compiles to every supported target. Platform-specific code is confined to narrow `actual` implementations of `expect` declarations.
+
+## The expect/actual pattern
+
+KMP uses `expect` declarations in shared code to define a contract, and `actual` declarations in platform-specific source sets to provide the implementation. The compiler enforces that every `expect` has a matching `actual` on each compiled target.
+
+The top-level SDK entry point, `CoreLogic`, uses this pattern:
+
+```kotlin
+// commonMain — defines the contract
+public expect class CoreLogic : CoreLogicCommon {
+    override val globalPreferences: GlobalPrefProvider
+    override val globalDatabaseBuilder: GlobalDatabaseBuilder
+    override val userSessionScopeProvider: Lazy<UserSessionScopeProvider>
+    public override fun getSessionScope(userId: UserId): UserSessionScope
+    override suspend fun deleteSessionScope(userId: UserId)
+    override val globalCallManager: GlobalCallManager
+    override val workSchedulerProvider: WorkSchedulerProvider
+    public override val networkStateObserver: NetworkStateObserver
+    public override val audioNormalizedLoudnessBuilder: AudioNormalizedLoudnessBuilder
+}
+
+// Also declared as expect — the platform fills in its name string
+internal expect val clientPlatform: String
+```
+
+Each platform provides an `actual class CoreLogic(...)` constructor with the parameters that make sense for that target. The shared `CoreLogicCommon` base class handles all the cross-platform orchestration.
+
+## Platform-specific constructors
+
+<Tabs>
+  <Tab title="Android">
+    Android's `actual CoreLogic` requires an Android `Context` for database storage, SharedPreferences, and WorkManager scheduling. The global database is encrypted with SQLCipher using a key derived from the Android Keystore.
+
+    ```kotlin
+    public actual class CoreLogic(
+        userAgent: String,
+        private val appContext: Context,   // Android Context required
+        rootPath: String,
+        kaliumConfigs: KaliumConfigs,
+        private val userAuthenticatedNetworkProvider: UserAuthenticatedNetworkProvider =
+            PlatformUserAuthenticatedNetworkProvider()
+    ) : CoreLogicCommon(rootPath, userAgent, kaliumConfigs) {
+
+        actual override val globalPreferences: GlobalPrefProvider =
+            GlobalPrefProvider(
+                appContext,
+                kaliumConfigs.shouldEncryptData()
+            )
+
+        actual override val globalDatabaseBuilder: GlobalDatabaseBuilder =
+            globalDatabaseProvider(
+                platformDatabaseData = PlatformDatabaseData(appContext),
+                queriesContext = KaliumDispatcherImpl.io,
+                passphrase = if (kaliumConfigs.shouldEncryptData()) {
+                    SecurityHelperImpl(globalPreferences.passphraseStorage).globalDBSecret()
+                } else null,
+                enableWAL = true
+            )
+
+        actual override val workSchedulerProvider: WorkSchedulerProvider =
+            WorkSchedulerProviderImpl(appContext)   // Android WorkManager
+
+        actual override val networkStateObserver: NetworkStateObserver =
+            NetworkStateObserverImpl(appContext = appContext)  // ConnectivityManager
+    }
+
+    internal actual val clientPlatform: String = "android"
+    ```
+  </Tab>
+  <Tab title="JVM">
+    The JVM implementation takes a file system `rootPath` string. Storage is file-backed (no encryption on the global database by default) and the network state observer uses a polling-based approach rather than an OS callback.
+
+    ```kotlin
+    public actual class CoreLogic(
+        rootPath: String,          // File system path for all storage
+        kaliumConfigs: KaliumConfigs,
+        userAgent: String,
+        useInMemoryStorage: Boolean = false,  // For testing
+        private val userAuthenticatedNetworkProvider: UserAuthenticatedNetworkProvider =
+            PlatformUserAuthenticatedNetworkProvider(),
+    ) : CoreLogicCommon(rootPath, kaliumConfigs, userAgent) {
+
+        actual override val globalPreferences: GlobalPrefProvider =
+            GlobalPrefProvider(
+                rootPath = rootPath,
+                shouldEncryptData = kaliumConfigs.shouldEncryptData()
+            )
+
+        actual override val globalDatabaseBuilder: GlobalDatabaseBuilder =
+            globalDatabaseProvider(
+                platformDatabaseData = PlatformDatabaseData(
+                    storageData = if (useInMemoryStorage) StorageData.InMemory
+                                  else StorageData.FileBacked(File("$rootPath/global-storage"))
+                ),
+                passphrase = null,  // no encryption on global DB for JVM
+                queriesContext = KaliumDispatcherImpl.io
+            )
+
+        actual override val workSchedulerProvider: WorkSchedulerProvider =
+            WorkSchedulerProviderImpl()   // Coroutine-based, no OS work manager
+    }
+
+    internal actual val clientPlatform: String = "jvm"
+    ```
+  </Tab>
+  <Tab title="iOS / macOS">
+    The Apple implementation (`appleMain`) covers `iosArm64`, `iosSimulatorArm64`, and `macosArm64`. It mirrors the JVM constructor shape (rootPath + kaliumConfigs) but uses Apple-native APIs for preferences and networking. Encrypted database support is noted as a TODO—the global database currently runs without a passphrase on Apple targets.
+
+    ```kotlin
+    public actual class CoreLogic(
+        rootPath: String,
+        kaliumConfigs: KaliumConfigs,
+        userAgent: String,
+        useInMemoryStorage: Boolean = false,
+        private val userAuthenticatedNetworkProvider: UserAuthenticatedNetworkProvider =
+            PlatformUserAuthenticatedNetworkProvider(),
+    ) : CoreLogicCommon(rootPath, kaliumConfigs, userAgent) {
+
+        // TODO: add support for encrypted DB on apple platforms
+        actual override val globalDatabaseBuilder: GlobalDatabaseBuilder =
+            globalDatabaseProvider(
+                platformDatabaseData = PlatformDatabaseData(
+                    storageData = if (useInMemoryStorage) StorageData.InMemory
+                                  else StorageData.FileBacked("$rootPath/global-storage")
+                ),
+                queriesContext = KaliumDispatcherImpl.io,
+                passphrase = null
+            )
+
+        actual override val globalCallManager: GlobalCallManager by lazy {
+            GlobalCallManager(getGlobalScope(), networkStateObserver)
+            // No PlatformContext wrapper needed on Apple
+        }
+
+        actual override val workSchedulerProvider: WorkSchedulerProvider =
+            WorkSchedulerProviderImpl()
+    }
+
+    internal actual val clientPlatform: String = "ios"
+    ```
+
+    <Note>
+      iOS periodic background scheduling is intentionally skipped during `GlobalKaliumScope` initialization. Call `updateApiVersionsScheduler.schedulePeriodicApiVersionUpdate()` manually from your app's lifecycle bootstrap once background task handling is ready.
+    </Note>
+  </Tab>
+</Tabs>
+
+## Source set hierarchy
+
+Each KMP module organizes source code into a hierarchy of source sets:
+
+```
+commonMain          ← All shared Kotlin code (business logic, models, use cases)
+├── jvmMain         ← JVM-specific actual declarations
+├── androidMain     ← Android-specific actual declarations
+└── appleMain       ← Shared Apple-platform code (iOS + macOS)
+    └── iosMain     ← iOS-only overrides (if any)
+```
+
+Test source sets mirror this hierarchy: `commonTest`, `jvmTest`, `androidUnitTest`, `iosSimulatorArm64Test`.
+
+<Tip>
+  Place tests in `commonTest` whenever possible. This maximizes coverage across all targets and catches platform-specific regressions without duplicating test code.
+</Tip>
+
+## Platform support by module
+
+| Module | Android | JVM | iOS/macOS | JS |
+|---|:---:|:---:|:---:|:---:|
+| `:logic` | ✓ | ✓ | ✓ | — |
+| `:core:common` | ✓ | ✓ | ✓ | ✓ |
+| `:core:cryptography` | ✓ | ✓ | ✓ | ✓ |
+| `:core:logger` | ✓ | ✓ | ✓ | ✓ |
+| `:core:util` | ✓ | ✓ | ✓ | ✓ |
+| `:data:network` | ✓ | ✓ | ✓ | ✓ |
+| `:data:network-model` | ✓ | ✓ | ✓ | ✓ |
+| `:data:persistence` | ✓ | ✓ | ✓ | ✓ |
+| `:data:data-mappers` | ✓ | ✓ | ✓ | ✓ |
+| `:domain:calling` | ✓ | ✓ | ✓ | — |
+| `:domain:backup` | ✓ | ✓ | ✓ | ✓ |
+| `:domain:cells` | ✓ | ✓ | ✓ | ✓ |
+| `:domain:messaging:sending` | ✓ | ✓ | ✓ | ✓ |
+| `:test:mocks` | ✓ | ✓ | ✓ | ✓ |
+| `:test:data-mocks` | ✓ | ✓ | ✓ | ✓ |
+
+<Note>
+  JavaScript support is experimental and requires `USE_UNIFIED_CORE_CRYPTO=true`. The JS target covers a minimal surface area — not all use cases are available.
+</Note>
+
+## Compile-time flags
+
+Two Gradle properties control platform-level behavior at compile time.
+
+### `USE_UNIFIED_CORE_CRYPTO`
+
+Controls which CoreCrypto artifact Kalium links against:
+
+| Value | Artifact | Required for |
+|---|---|---|
+| `false` (default) | Platform-specific crypto artifacts | Android AAR builds |
+| `true` | `core-crypto-kmp` unified KMP artifact | iOS, JS, and KMP bundle builds |
+
+```bash
+# Build the KMP bundle for all targets
+./gradlew :logic:allMetadataJar -PUSE_UNIFIED_CORE_CRYPTO=true
+
+# Build the Android-only AAR
+./gradlew :logic:bundleAndroidMainAar -PUSE_UNIFIED_CORE_CRYPTO=false
+```
+
+### `kalium.providerCacheScope`
+
+Defines the in-memory cache lifetime for provider-level caches. Kalium sets no default—consumer builds must declare it explicitly.
+
+| Value | Behavior | Use when |
+|---|---|---|
+| `LOCAL` | Each provider instance keeps its own cache map | Multiple isolated providers in the same process |
+| `GLOBAL` | All provider instances share a single process-global cache | Single-provider processes (typical mobile app) |
+
+Currently consumed by `UserStorageProvider` and `UserAuthenticatedNetworkProvider`. Any new provider-level cache must reuse this flag rather than introducing a separate compile-time property.
+
+```bash
+./gradlew :logic:jvmTest -Pkalium.providerCacheScope=GLOBAL
+```
+
+## Platform-specific differences
+
+| Concern | Android | JVM | iOS / macOS |
+|---|---|---|---|
+| Storage root | `Context` file dirs | File system path string | File system path string |
+| Global DB encryption | SQLCipher (when enabled) | None (plaintext) | None (TODO) |
+| Background scheduling | Android WorkManager | Coroutine-based scheduler | Manual bootstrap required |
+| Network state | `ConnectivityManager` callback | Polling-based observer | Reachability-based observer |
+| Audio analysis | `AudioEffect` (AVS) | No-op builder | No-op builder |
+| Call manager context | `android.content.Context` wrapper | `PlatformContext()` (empty) | Direct scope reference |

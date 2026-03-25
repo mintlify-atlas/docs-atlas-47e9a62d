@@ -1,0 +1,210 @@
+---
+title: 'Configuration'
+description: Configure Kalium at compile time and runtime using KaliumConfigs and Gradle properties.
+keywords: ['configuration', 'KaliumConfigs', 'Gradle', 'feature flags', 'logging']
+---
+
+## Overview
+
+Kalium has two configuration layers:
+
+- **Compile-time** — Gradle properties that affect code generation and module wiring. These must be set before building.
+- **Runtime** — `KaliumConfigs` data class passed when constructing the SDK entry point. These can vary per build variant or user session.
+
+<Tabs>
+  <Tab title="Compile-time (Gradle)">
+
+### `USE_UNIFIED_CORE_CRYPTO`
+
+Controls which CoreCrypto variant is linked.
+
+| Value | Default | Description |
+|---|---|---|
+| `false` | Yes | Links platform-native CoreCrypto (JVM / Android only) |
+| `true` | — | Links the unified CoreCrypto XCFramework. **Required** for iOS and JS targets |
+
+```bash
+# Pass on the command line
+./gradlew :logic:compileKotlinIosArm64 -PUSE_UNIFIED_CORE_CRYPTO=true
+
+# Or set permanently in gradle.properties
+USE_UNIFIED_CORE_CRYPTO=true
+```
+
+### `kalium.providerCacheScope`
+
+Controls how provider-level caches are scoped across instances. This property has **no Kalium default** — every consumer build must set it explicitly.
+
+<Warning>
+  Building without `kalium.providerCacheScope` will cause a compile-time error. There is no fallback value.
+</Warning>
+
+| Value | Description |
+|---|---|
+| `LOCAL` | Each provider instance owns its own cache map. Safe for multi-account or test scenarios. |
+| `GLOBAL` | All provider instances share a single process-global cache map. Lower memory overhead for single-account apps. |
+
+Current consumers of this flag: `UserStorageProvider` and `UserAuthenticatedNetworkProvider`. Any new provider-level cache you add should reuse this flag.
+
+```bash
+# Set in gradle.properties
+kalium.providerCacheScope=LOCAL
+
+# Or override on the command line
+./gradlew assembleDebug -Pkalium.providerCacheScope=GLOBAL
+```
+
+  </Tab>
+  <Tab title="Runtime (KaliumConfigs)">
+
+### `KaliumConfigs`
+
+`KaliumConfigs` is a Kotlin `data class` with all fields having defaults (except where noted). Pass an instance when initialising `CoreLogic`.
+
+```kotlin
+data class KaliumConfigs(
+    // Calls
+    val forceConstantBitrateCalls: Boolean = false,
+    val enableCalling: Boolean = true,
+    val callConfigTransformer: ((String) -> String)? = null, // NOT for production
+
+    // Storage & encryption
+    val shouldEncryptData: () -> Boolean = { true },         // Lazy; disabling crashes Android < API 30
+    val encryptProteusStorage: Boolean = false,              // Unused, will be removed
+
+    // API & networking
+    val developmentApiEnabled: Boolean = false,
+    val ignoreSSLCertificatesForUnboundCalls: Boolean = false,
+    val certPinningConfig: Map<String, List<String>> = emptyMap(),
+    val maxRemoteSearchResultCount: Int = 30,
+
+    // Feature flags
+    val fileRestrictionState: Lazy<BuildFileRestrictionState> = lazy { BuildFileRestrictionState.NoRestriction },
+    val lowerKeyPackageLimits: Boolean = false,
+    val guestRoomLink: Boolean = true,
+    val selfDeletingMessages: Boolean = true,
+    val securePublicLinkSettings: Boolean = false,
+    val collaboraIntegration: Boolean = false,
+    val dbInvalidationControlEnabled: Boolean = false,
+    val isMlsResetEnabled: Boolean = false,
+
+    // Security / wipe policies
+    val wipeOnCookieInvalid: Boolean = false,
+    val wipeOnDeviceRemoval: Boolean = false,
+    val wipeOnRootedDevice: Boolean = false,
+
+    // MLS
+    val mlsMigrationInterval: Duration = 24.hours,
+
+    // Team sync
+    val limitTeamMembersFetchDuringSlowSync: Int? = null,  // null = fetch all
+    val domainWithFaultyKeysMap: Map<String, List<String>> = emptyMap(),
+
+    // Debug / test
+    val isDebug: Boolean = false,
+    val mockedRequests: List<TestRequestHandler>? = null,
+    val mockNetworkStateObserver: NetworkStateObserver? = null,
+    val mockedWebSocket: KaliumMockWebsocket? = null,
+)
+```
+
+  </Tab>
+</Tabs>
+
+## Common runtime configurations
+
+### Production Android
+
+```kotlin
+val configs = KaliumConfigs(
+    shouldEncryptData = { true },
+    certPinningConfig = mapOf(
+        "wire.example.com" to listOf("sha256/AAAA...")
+    ),
+    guestRoomLink = true,
+    selfDeletingMessages = true,
+    wipeOnRootedDevice = true
+)
+```
+
+### Development / staging
+
+```kotlin
+val configs = KaliumConfigs(
+    developmentApiEnabled = true,
+    isDebug = true,
+    lowerKeyPackageLimits = true,       // faster MLS key generation in testing
+    limitTeamMembersFetchDuringSlowSync = 100
+)
+```
+
+### Unit tests with mocked network
+
+```kotlin
+val configs = KaliumConfigs(
+    mockedRequests = listOf(
+        TestRequestHandler(
+            path = "/v1/login",
+            responseBody = loginResponseJson,
+            statusCode = 200
+        )
+    ),
+    mockNetworkStateObserver = FakeNetworkStateObserver()
+)
+```
+
+## File restrictions
+
+`BuildFileRestrictionState` controls which file MIME types users can share:
+
+```kotlin
+sealed interface BuildFileRestrictionState {
+    object NoRestriction : BuildFileRestrictionState  // all types allowed
+    data class AllowSome(
+        val allowedType: List<String>  // MIME type allowlist
+    ) : BuildFileRestrictionState
+}
+```
+
+```kotlin
+val configs = KaliumConfigs(
+    fileRestrictionState = lazy {
+        BuildFileRestrictionState.AllowSome(
+            allowedType = listOf("image/png", "image/jpeg", "application/pdf")
+        )
+    }
+)
+```
+
+## Logging
+
+Kalium uses `KaliumLogger` (backed by Kermit) from the `:core:logger` module. Configure the log level and output sink before initialising the SDK:
+
+```kotlin
+import com.wire.kalium.logger.KaliumLogger
+import com.wire.kalium.logger.KaliumLogLevel
+
+KaliumLogger.setLoggingLevel(
+    level = KaliumLogLevel.DEBUG,
+    logWriters = listOf(platformLogWriter())
+)
+```
+
+In production builds, set the level to `WARN` or `DISABLED` to avoid leaking sensitive data to logcat or console output.
+
+## Call configuration
+
+`callConfigTransformer` is an optional lambda applied to the AVS call configuration JSON before it is passed to the calling library. It is intended for CLI tooling and automated testing only:
+
+```kotlin
+val configs = KaliumConfigs(
+    callConfigTransformer = { json ->
+        // Rewrite SFT URL for a test environment
+        json.replace("sft.wire.com", "sft.staging.wire.com")
+    }
+)
+```
+
+<Warning>
+  Do not set `callConfigTransformer` in production mobile or web clients. It bypasses the AVS configuration integrity check.
+</Warning>

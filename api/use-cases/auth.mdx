@@ -1,0 +1,363 @@
+---
+title: "Authentication use cases"
+description: Use cases for login, logout, registration, SSO, and session validation. All live in the AuthenticationScope or its nested SSOLoginScope.
+---
+
+<AccordionGroup>
+
+<Accordion title="LoginUseCase">
+
+Attempts to log in with an email address or user handle and returns an authentication result. The session is **not** persisted automatically — call `AddAuthenticatedUserUseCase` afterward to store it.
+
+If the team has 2FA enabled, a `Missing2FA` failure is returned on the first attempt. Request a code with `RequestSecondFactorVerificationCodeUseCase`, then retry passing `secondFactorVerificationCode`.
+
+```kotlin
+interface LoginUseCase {
+    suspend operator fun invoke(
+        userIdentifier: String,
+        password: String,
+        shouldPersistClient: Boolean,
+        cookieLabel: String? = Uuid.random().toString(),
+        secondFactorVerificationCode: String? = null,
+    ): AuthenticationResult
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `userIdentifier` | `String` | Email address or user handle (`@alice`). Leading/trailing whitespace is stripped automatically. |
+| `password` | `String` | User's password. |
+| `shouldPersistClient` | `Boolean` | Whether to register this device as a persistent client. |
+| `cookieLabel` | `String?` | Label attached to the cookie; defaults to a random UUID. |
+| `secondFactorVerificationCode` | `String?` | Optional 6-digit 2FA code. |
+
+**Return type** — `AuthenticationResult` sealed class
+
+| Variant | Meaning |
+|---|---|
+| `Success` | Contains `AccountTokens`, optional `SsoId`, `managedBy`, `serverConfigId`, and proxy credentials. |
+| `Failure.InvalidCredentials.Missing2FA` | Team requires 2FA but no code was supplied. |
+| `Failure.InvalidCredentials.Invalid2FA` | Supplied 2FA code is wrong or expired. |
+| `Failure.InvalidCredentials.InvalidPasswordIdentityCombination` | Wrong email/handle or password. |
+| `Failure.InvalidUserIdentifier` | The value passed is neither a valid email nor a valid handle. |
+| `Failure.AccountSuspended` | Account has been suspended. |
+| `Failure.AccountPendingActivation` | Invitation not yet accepted. |
+| `Failure.Generic` | Network or unexpected error. |
+
+**Example**
+
+```kotlin
+val result = authScope.login(
+    userIdentifier = "alice@example.com",
+    password = "S3cr3t!",
+    shouldPersistClient = true,
+)
+when (result) {
+    is AuthenticationResult.Success -> {
+        coreLogic.globalScope {
+            addAuthenticatedAccount(
+                session = StoreSessionParam(
+                    serverConfigId = result.serverConfigId,
+                    ssoId = result.ssoID,
+                    accountTokens = result.authData,
+                    proxyCredentials = result.proxyCredentials,
+                    isPersistentWebSocketEnabled = false
+                ),
+                replace = false
+            )
+        }
+    }
+    is AuthenticationResult.Failure.InvalidCredentials.Missing2FA -> { /* request 2FA code */ }
+    else -> { /* handle error */ }
+}
+```
+
+</Accordion>
+
+<Accordion title="LogoutUseCase">
+
+Logs the current user out. Ends any ongoing calls, deregisters the push token (unless the session expired), cancels background work, and clears local data according to the logout reason and SDK configuration.
+
+```kotlin
+interface LogoutUseCase {
+    suspend operator fun invoke(
+        reason: LogoutReason,
+        waitUntilCompletes: Boolean = false,
+    )
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `reason` | `LogoutReason` | Why the logout is occurring. Controls which data is wiped. |
+| `waitUntilCompletes` | `Boolean` | When `true`, the coroutine suspends until all logout operations finish. Defaults to `false`. |
+
+**`LogoutReason` values**
+
+| Value | Description |
+|---|---|
+| `SELF_HARD_LOGOUT` | User explicitly signed out; all local data is wiped. |
+| `SELF_SOFT_LOGOUT` | Soft sign-out; client ID and Firebase token are cleared, data retained. |
+| `SESSION_EXPIRED` | Cookie became invalid; behaviour depends on `wipeOnCookieInvalid` config. |
+| `REMOVED_CLIENT` | Another device removed this client; behaviour depends on `wipeOnDeviceRemoval` config. |
+| `DELETED_ACCOUNT` | Account was deleted. |
+| `MIGRATION_TO_CC_FAILED` | CoreCrypto migration failed; client data cleared for recovery. |
+
+**Example**
+
+```kotlin
+userSessionScope.logout(LogoutReason.SELF_HARD_LOGOUT, waitUntilCompletes = true)
+```
+
+</Accordion>
+
+<Accordion title="ValidateEmailUseCase">
+
+Synchronously checks whether a string is a syntactically valid email address using an RFC 5322-compliant regex.
+
+```kotlin
+interface ValidateEmailUseCase {
+    operator fun invoke(email: String): Boolean
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `email` | `String` | The email address to validate. |
+
+**Return type** — `Boolean`. `true` if valid, `false` otherwise.
+
+**Example**
+
+```kotlin
+if (authScope.validateEmailUseCase("alice@example.com")) {
+    // proceed with login
+}
+```
+
+</Accordion>
+
+<Accordion title="ValidateUserHandleUseCase">
+
+Synchronously validates a user handle (e.g. `alice` or `@alice`). Checks for forbidden characters, minimum length (2), and maximum length (255).
+
+```kotlin
+interface ValidateUserHandleUseCase {
+    operator fun invoke(handle: String): ValidateUserHandleResult
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `handle` | `String` | The handle to validate. |
+
+**Return type** — `ValidateUserHandleResult` sealed class
+
+| Variant | Description |
+|---|---|
+| `Valid(handle)` | Handle is acceptable. |
+| `Invalid.InvalidCharacters(handleWithoutInvalidCharacters, invalidCharactersUsed)` | Contains characters outside `[a-z0-9._-]`. |
+| `Invalid.TooShort(handleWithoutInvalidCharacters)` | Fewer than 2 valid characters. |
+| `Invalid.TooLong(handleWithoutInvalidCharacters)` | More than 255 characters. |
+
+The `isValid` extension property returns `true` when the result is `Valid`.
+
+</Accordion>
+
+<Accordion title="ValidatePasswordUseCase">
+
+Synchronously validates a password against Wire's strength policy: minimum 8 characters, at least one lowercase letter, one uppercase letter, one digit, and one special character.
+
+```kotlin
+interface ValidatePasswordUseCase {
+    operator fun invoke(password: String): ValidatePasswordResult
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `password` | `String` | The password to validate. |
+
+**Return type** — `ValidatePasswordResult` sealed class
+
+| Variant | Description |
+|---|---|
+| `Valid` | Password meets all requirements. |
+| `Invalid(missingLowercaseCharacter, missingUppercaseCharacter, missingDigit, missingSpecialCharacter, tooShort)` | One or more requirements are unmet; each flag indicates a specific deficiency. |
+
+The `isValid` extension property returns `true` when the result is `Valid`.
+
+</Accordion>
+
+<Accordion title="DomainLookupUseCase">
+
+Resolves a custom backend configuration from an email domain or bare domain string. Used to direct users on custom deployments to the correct backend.
+
+```kotlin
+class DomainLookupUseCase {
+    suspend operator fun invoke(email: String): Result
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `email` | `String` | An email address (the part after `@` is used) or a bare domain. |
+
+**Return type** — `DomainLookupUseCase.Result` sealed interface
+
+| Variant | Description |
+|---|---|
+| `Success(serverLinks: ServerConfig.Links)` | Contains the resolved backend link configuration. |
+| `Failure(coreFailure: CoreFailure)` | Could not resolve the domain. |
+
+</Accordion>
+
+<Accordion title="AddAuthenticatedUserUseCase">
+
+Persists an authenticated session returned by `LoginUseCase` or an SSO flow so it can be used by subsequent operations. Prevents adding duplicate sessions by default.
+
+```kotlin
+class AddAuthenticatedUserUseCase {
+    suspend operator fun invoke(
+        session: StoreSessionParam,
+        replace: Boolean = false,
+    ): Result
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `session` | `StoreSessionParam` | The session data to persist, including account tokens, server config, and optional Nomad/SSO metadata. |
+| `replace` | `Boolean` | When `true`, replaces an existing session for the same user ID (only if the server config matches). Defaults to `false`. |
+
+**Return type** — `AddAuthenticatedUserUseCase.Result` sealed class
+
+| Variant | Description |
+|---|---|
+| `Success(userId: UserId)` | Session stored successfully. |
+| `Failure.UserAlreadyExists` | A valid session already exists and `replace` is `false`, or server config mismatch. |
+| `Failure.NomadSingleUserViolation` | Nomad single-user constraint violated. |
+| `Failure.Generic(genericFailure)` | Storage or other error. |
+
+</Accordion>
+
+<Accordion title="GetLoginFlowForDomainUseCase">
+
+Querys the backend to determine which login flow should be presented for a given email's domain. Used to decide whether to show a standard login form, SSO, or redirect to a custom backend.
+
+```kotlin
+interface GetLoginFlowForDomainUseCase {
+    suspend operator fun invoke(email: String): EnterpriseLoginResult
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `email` | `String` | The user's email address. The domain part is used for the lookup. |
+
+**Return type** — `EnterpriseLoginResult` sealed interface
+
+| Variant | Description |
+|---|---|
+| `Success(loginRedirectPath: LoginRedirectPath)` | Contains a `LoginRedirectPath` indicating the correct flow. |
+| `Failure.NotSupported` | The backend does not support enterprise domain registration. |
+| `Failure.Generic(coreFailure)` | Network or unexpected error. |
+
+</Accordion>
+
+<Accordion title="RequestSecondFactorVerificationCodeUseCase">
+
+Requests that the backend sends a 6-digit verification code to the given email address. Required before retrying a login when `LoginUseCase` returns `Missing2FA`.
+
+```kotlin
+class RequestSecondFactorVerificationCodeUseCase {
+    suspend operator fun invoke(
+        email: String,
+        verifiableAction: VerifiableAction,
+    ): Result
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `email` | `String` | The email to send the verification code to. |
+| `verifiableAction` | `VerifiableAction` | The action requiring verification (e.g. `LOGIN_OR_CLIENT_REGISTRATION`). |
+
+**Return type** — `RequestSecondFactorVerificationCodeUseCase.Result`
+
+| Variant | Description |
+|---|---|
+| `Success` | Code sent (note: backend always returns success to avoid leaking valid email addresses). |
+| `Failure.TooManyRequests` | Rate-limited; the UI can still proceed and prompt the user. |
+| `Failure.Generic(cause)` | Network or unexpected error. |
+
+</Accordion>
+
+<Accordion title="SSOInitiateLoginUseCase (ssoLoginScope.initiate)">
+
+Begins an SSO login flow, returning a URL the host app must open in a browser or web view.
+
+```kotlin
+interface SSOInitiateLoginUseCase {
+    suspend operator fun invoke(param: Param): SSOInitiateLoginResult
+}
+```
+
+**`Param` variants**
+
+| Variant | Fields | Description |
+|---|---|---|
+| `WithoutRedirect(ssoCode, cookieLabel?)` | SSO code, optional cookie label | Initiate without custom redirect URLs. |
+| `WithRedirect(ssoCode, cookieLabel?)` | SSO code, optional cookie label | Initiate with auto-generated success/error redirect URLs. |
+
+**Return type** — `SSOInitiateLoginResult` sealed class
+
+| Variant | Description |
+|---|---|
+| `Success(requestUrl: String)` | URL to open in the browser to proceed with SSO. |
+| `Failure.InvalidCodeFormat` | The SSO code UUID format is invalid. |
+| `Failure.InvalidCode` | The SSO code was not found on the backend. |
+| `Failure.InvalidRedirect` | The redirect URL was rejected. |
+| `Failure.Generic(genericFailure)` | Network or unexpected error. |
+
+</Accordion>
+
+<Accordion title="GetSSOLoginSessionUseCase (ssoLoginScope.getLoginSession)">
+
+Exchanges the cookie received after completing an SSO browser flow for an authenticated session.
+
+```kotlin
+interface GetSSOLoginSessionUseCase {
+    suspend operator fun invoke(cookie: String): SSOLoginSessionResult
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `cookie` | `String` | The cookie value extracted from the SSO success redirect URI. |
+
+The result contains `AccountTokens` and optional proxy credentials on success, or a failure with a `CoreFailure`.
+
+</Accordion>
+
+</AccordionGroup>

@@ -1,0 +1,323 @@
+---
+title: "iOS integration"
+description: "Build Kalium for iOS using Kotlin Multiplatform and integrate as an XCFramework"
+---
+
+Kalium exposes a Kotlin Multiplatform framework for iOS. The framework is built via Gradle and integrated into Xcode as a standard `.framework` bundle or as a distributable `XCFramework`.
+
+<Warning>
+  **Intel Macs are not supported.** iOS and macOS builds require a Mac with Apple Silicon (M-series). Attempting to build on an Intel Mac will fail.
+</Warning>
+
+## Requirements
+
+- **macOS on Apple Silicon** (Intel Macs are not supported)
+- **JDK 21** (e.g. `openjdk-21-jdk`)
+- **Xcode** with command-line tools installed (`xcode-select --install`)
+- **`USE_UNIFIED_CORE_CRYPTO=true`** — iOS builds require the unified CoreCrypto KMP library
+
+## Supported targets
+
+| Target | Architecture | Description |
+|---|---|---|
+| `iosArm64` | ARM64 | Physical iOS devices (iPhone, iPad) |
+| `iosSimulatorArm64` | ARM64 | iOS Simulator on Apple Silicon Macs |
+| `macosArm64` | ARM64 | macOS on Apple Silicon |
+
+## Build configuration
+
+All iOS and macOS builds require `USE_UNIFIED_CORE_CRYPTO=true`. Set this in `gradle.properties` or pass it on every Gradle invocation:
+
+<Tabs>
+  <Tab title="gradle.properties">
+    ```properties
+    USE_UNIFIED_CORE_CRYPTO=true
+    ```
+  </Tab>
+  <Tab title="Command-line flag">
+    ```bash
+    ./gradlew <task> -PUSE_UNIFIED_CORE_CRYPTO=true
+    ```
+  </Tab>
+</Tabs>
+
+## Build commands
+
+### Compile libraries
+
+```bash
+# Physical iOS devices (ARM64)
+./gradlew :logic:compileKotlinIosArm64 -PUSE_UNIFIED_CORE_CRYPTO=true
+
+# iOS Simulator on Apple Silicon
+./gradlew :logic:compileKotlinIosSimulatorArm64 -PUSE_UNIFIED_CORE_CRYPTO=true
+```
+
+### Build frameworks
+
+<CodeGroup>
+
+```bash Debug frameworks
+# For iOS device
+./gradlew :logic:linkDebugFrameworkIosArm64 -PUSE_UNIFIED_CORE_CRYPTO=true
+
+# For iOS Simulator (Apple Silicon)
+./gradlew :logic:linkDebugFrameworkIosSimulatorArm64 -PUSE_UNIFIED_CORE_CRYPTO=true
+```
+
+```bash Release frameworks
+./gradlew :logic:linkReleaseFrameworkIosArm64 -PUSE_UNIFIED_CORE_CRYPTO=true
+./gradlew :logic:linkReleaseFrameworkIosSimulatorArm64 -PUSE_UNIFIED_CORE_CRYPTO=true
+```
+
+</CodeGroup>
+
+Framework output location:
+
+```
+logic/build/bin/<target>/debugFramework/logic.framework
+logic/build/bin/<target>/releaseFramework/logic.framework
+```
+
+### Create an XCFramework
+
+For distributing across multiple architectures in a single bundle:
+
+```bash
+# Build all iOS release frameworks first
+./gradlew :logic:linkReleaseFrameworkIosArm64 -PUSE_UNIFIED_CORE_CRYPTO=true
+./gradlew :logic:linkReleaseFrameworkIosSimulatorArm64 -PUSE_UNIFIED_CORE_CRYPTO=true
+
+# Combine into an XCFramework
+xcodebuild -create-xcframework \
+    -framework logic/build/bin/iosArm64/releaseFramework/logic.framework \
+    -framework logic/build/bin/iosSimulatorArm64/releaseFramework/logic.framework \
+    -output logic/build/logic.xcframework
+```
+
+## Xcode integration
+
+### Using Kalium as a Git submodule
+
+First, add Kalium as a submodule in your iOS project:
+
+```bash
+cd /path/to/your/ios-project
+git submodule add https://github.com/wireapp/kalium.git Frameworks/kalium
+git submodule update --init --recursive
+```
+
+Your project structure should look like:
+
+```
+YourIOSApp/
+├── YourIOSApp/
+│   ├── AppDelegate.swift
+│   └── ...
+├── YourIOSApp.xcodeproj
+├── Frameworks/
+│   └── kalium/           # Kalium submodule
+│       ├── logic/
+│       ├── core/
+│       ├── gradlew
+│       └── ...
+└── ...
+```
+
+Build the framework from the submodule:
+
+```bash
+cd Frameworks/kalium
+
+# iOS Simulator (Apple Silicon)
+./gradlew :logic:linkDebugFrameworkIosSimulatorArm64 -PUSE_UNIFIED_CORE_CRYPTO=true
+
+# Physical iOS device
+./gradlew :logic:linkDebugFrameworkIosArm64 -PUSE_UNIFIED_CORE_CRYPTO=true
+```
+
+### Adding the framework to Xcode
+
+<Tabs>
+  <Tab title="Manual integration">
+    <Steps>
+      <Step title="Open target settings">
+        In Xcode, go to your target's **General** tab.
+      </Step>
+      <Step title="Add the framework">
+        Under **Frameworks, Libraries, and Embedded Content**, click **+**, then **Add Other... → Add Files...**
+
+        Navigate to:
+        ```
+        Frameworks/kalium/logic/build/bin/iosSimulatorArm64/debugFramework/
+        ```
+
+        Select `logic.framework` and click **Add**.
+      </Step>
+      <Step title="Set embed option">
+        Set **Embed** to **Embed & Sign**.
+      </Step>
+      <Step title="Add framework search path">
+        In **Build Settings**, add:
+
+        ```
+        FRAMEWORK_SEARCH_PATHS = $(PROJECT_DIR)/Frameworks/kalium/logic/build/bin/$(CURRENT_ARCH)/debugFramework
+        ```
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="Build phase script (recommended)">
+    A Run Script build phase automatically rebuilds the framework on every Xcode build.
+
+    <Steps>
+      <Step title="Add a Run Script phase">
+        Select your target → **Build Phases** → **+** → **New Run Script Phase**.
+
+        Move the phase **before** "Compile Sources".
+      </Step>
+      <Step title="Paste the script">
+        ```bash
+        #!/bin/bash
+        set -e
+
+        KALIUM_DIR="${PROJECT_DIR}/Frameworks/kalium"
+        cd "$KALIUM_DIR"
+
+        # Determine which target to build based on the SDK
+        if [ "$PLATFORM_NAME" = "iphonesimulator" ]; then
+            TARGET="iosSimulatorArm64"
+        else
+            TARGET="iosArm64"
+        fi
+
+        # Build configuration
+        if [ "$CONFIGURATION" = "Release" ]; then
+            BUILD_TYPE="Release"
+        else
+            BUILD_TYPE="Debug"
+        fi
+
+        echo "Building Kalium for $TARGET ($BUILD_TYPE)..."
+        ./gradlew :logic:link${BUILD_TYPE}Framework${TARGET^} --no-daemon -q
+
+        # Copy framework to derived data
+        FRAMEWORK_SRC="$KALIUM_DIR/logic/build/bin/$TARGET/${BUILD_TYPE,,}Framework/logic.framework"
+        FRAMEWORK_DST="${BUILT_PRODUCTS_DIR}/logic.framework"
+
+        if [ -d "$FRAMEWORK_SRC" ]; then
+            rm -rf "$FRAMEWORK_DST"
+            cp -R "$FRAMEWORK_SRC" "$FRAMEWORK_DST"
+            echo "Framework copied to $FRAMEWORK_DST"
+        fi
+        ```
+      </Step>
+      <Step title="Add input and output files">
+        Input files (enables incremental builds):
+        ```
+        $(PROJECT_DIR)/Frameworks/kalium/logic/src/
+        ```
+
+        Output files:
+        ```
+        $(BUILT_PRODUCTS_DIR)/logic.framework
+        ```
+      </Step>
+    </Steps>
+  </Tab>
+</Tabs>
+
+## Using Kalium in Swift
+
+Once the framework is integrated, import it in your Swift files:
+
+```swift
+import KaliumLogic
+
+// Kotlin classes are accessible with their full package path.
+// All public Kotlin APIs are available as Swift types.
+```
+
+## Updating the submodule
+
+To pull the latest Kalium version:
+
+```bash
+cd Frameworks/kalium
+git fetch origin
+git checkout develop  # or a specific tag/commit
+git pull
+
+# Commit the submodule pointer update from your project root
+cd ../..
+git add Frameworks/kalium
+git commit -m "Update Kalium submodule"
+```
+
+## Running iOS tests
+
+```bash
+# Run all iOS simulator tests
+./gradlew iosSimulatorArm64Test -PUSE_UNIFIED_CORE_CRYPTO=true
+
+# Run tests for a specific module
+./gradlew :core:cryptography:iosSimulatorArm64Test -PUSE_UNIFIED_CORE_CRYPTO=true
+./gradlew :data:persistence:iosSimulatorArm64Test -PUSE_UNIFIED_CORE_CRYPTO=true
+
+# Run only affected tests
+./gradlew iOSOnlyAffectedTest -PUSE_UNIFIED_CORE_CRYPTO=true
+```
+
+## Currently supported modules
+
+The following Kalium modules have iOS targets enabled:
+
+- `:core:cryptography`
+- `:core:logger`
+- `:core:util`
+- `:data:persistence`
+- `:data:network`
+- `:data:protobuf`
+- `:domain:backup`
+- `:logic`
+
+<Note>
+  Some features may have limited or no implementation on iOS. Check individual module source sets under `appleMain` and `iosMain` for platform-specific implementations.
+</Note>
+
+## Troubleshooting
+
+**Build fails with missing SQLite**
+
+Ensure Xcode command-line tools are installed:
+
+```bash
+xcode-select --install
+```
+
+All native (Apple) targets link against SQLite via `-lsqlite3`. If the linker cannot find it, Xcode command-line tools are missing or pointing to the wrong SDK.
+
+**Simulator tests fail to run**
+
+1. Ensure a simulator runtime matching your target is installed.
+2. Check available simulators:
+   ```bash
+   xcrun simctl list devices
+   ```
+
+**Framework not found in Xcode**
+
+1. Verify the framework built successfully at `logic/build/bin/<target>/debugFramework/logic.framework`.
+2. Check `FRAMEWORK_SEARCH_PATHS` in Xcode Build Settings.
+3. Confirm you are building on Apple Silicon — Intel Macs are not supported.
+
+**Intel Mac not supported**
+
+<Warning>
+  Kalium iOS builds require macOS on Apple Silicon. There is no workaround for Intel Macs. Use an Apple Silicon machine or a CI runner with Apple Silicon.
+</Warning>
+
+**List all available iOS Gradle tasks**
+
+```bash
+./gradlew tasks --all | grep -i ios
+```

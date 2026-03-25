@@ -1,0 +1,228 @@
+---
+title: "CoreLogic"
+description: "The main entry point for the Kalium SDK — initialize once per application."
+---
+
+## Overview
+
+`CoreLogic` is the single entry point for the entire Kalium SDK. You create **one instance per application** and use it to access all other scopes: global operations, authentication flows, and per-user sessions.
+
+Internally, `CoreLogic` extends `CoreLogicCommon` (common multiplatform logic) and provides platform-specific wiring for databases, preferences, networking, and call management.
+
+<Note>
+Do not create more than one `CoreLogic` instance for the same root storage path. The global database and session registry are singletons tied to that path.
+</Note>
+
+---
+
+## Platform constructors
+
+<Tabs>
+  <Tab title="Android">
+
+```kotlin
+import android.content.Context
+import com.wire.kalium.logic.CoreLogic
+import com.wire.kalium.logic.featureFlags.KaliumConfigs
+
+val coreLogic = CoreLogic(
+    userAgent = "MyApp/1.0 (Android)",
+    appContext = applicationContext,
+    rootPath = applicationContext.filesDir.absolutePath,
+    kaliumConfigs = KaliumConfigs()
+)
+```
+
+### Constructor parameters
+
+<ParamField path="userAgent" type="String" required>
+  HTTP `User-Agent` string sent with every network request. Should identify your application and version, e.g. `"MyApp/1.0 (Android)"`.
+</ParamField>
+
+<ParamField path="appContext" type="android.content.Context" required>
+  Android `Application` context. Used to initialise the encrypted SQLite database, shared preferences, work scheduler, and the AVS audio-effect engine. Pass `applicationContext`, not an `Activity` context.
+</ParamField>
+
+<ParamField path="rootPath" type="String" required>
+  Absolute path on disk where Kalium stores its persistent data (databases, key material, assets). Typically `context.filesDir.absolutePath`.
+</ParamField>
+
+<ParamField path="kaliumConfigs" type="KaliumConfigs" required>
+  Feature flags and tuning parameters for the SDK. See [KaliumConfigs](#kaliumconfigs) below.
+</ParamField>
+
+  </Tab>
+  <Tab title="JVM">
+
+```kotlin
+import com.wire.kalium.logic.CoreLogic
+import com.wire.kalium.logic.featureFlags.KaliumConfigs
+
+val coreLogic = CoreLogic(
+    rootPath = "/var/data/myapp/kalium",
+    kaliumConfigs = KaliumConfigs(),
+    userAgent = "MyApp/1.0 (JVM)",
+    useInMemoryStorage = false
+)
+```
+
+### Constructor parameters
+
+<ParamField path="rootPath" type="String" required>
+  Absolute path on disk where Kalium stores its persistent data. On the JVM the global database is stored at `$rootPath/global-storage`.
+</ParamField>
+
+<ParamField path="kaliumConfigs" type="KaliumConfigs" required>
+  Feature flags and tuning parameters for the SDK. See [KaliumConfigs](#kaliumconfigs) below.
+</ParamField>
+
+<ParamField path="userAgent" type="String" required>
+  HTTP `User-Agent` string sent with every network request.
+</ParamField>
+
+<ParamField path="useInMemoryStorage" type="Boolean">
+  When `true`, the global database is held in memory and is not persisted to disk. Useful for tests. Defaults to `false`.
+</ParamField>
+
+  </Tab>
+</Tabs>
+
+---
+
+## Public methods
+
+### `globalScope { }`
+
+```kotlin
+public inline fun <T> globalScope(action: GlobalKaliumScope.() -> T): T
+```
+
+Executes `action` inside the [`GlobalKaliumScope`](/api/global-scope) and returns its result. The global scope is a singleton per `CoreLogic` instance.
+
+**Example:**
+
+```kotlin
+val sessionsResult = coreLogic.globalScope {
+    session.allSessions()
+}
+```
+
+---
+
+### `getGlobalScope()`
+
+```kotlin
+public fun getGlobalScope(): GlobalKaliumScope
+```
+
+Returns the [`GlobalKaliumScope`](/api/global-scope) directly, without the lambda DSL. Useful when you need to hold a reference to the scope.
+
+---
+
+### `sessionScope(userId) { }`
+
+```kotlin
+public inline fun <T> sessionScope(
+    userId: UserId,
+    action: UserSessionScope.() -> T
+): T
+```
+
+Executes `action` inside the [`UserSessionScope`](/api/user-session-scope) for the given user and returns its result.
+
+**Example:**
+
+```kotlin
+coreLogic.sessionScope(userId) {
+    conversations.getConversations()
+}
+```
+
+---
+
+### `getSessionScope(userId)`
+
+```kotlin
+public abstract fun getSessionScope(userId: UserId): UserSessionScope
+```
+
+Returns the [`UserSessionScope`](/api/user-session-scope) for `userId`, creating it if it does not yet exist. The scope is cached and reused for the lifetime of the session.
+
+---
+
+### `versionedAuthenticationScope(serverLinks)`
+
+```kotlin
+public fun versionedAuthenticationScope(
+    serverLinks: ServerConfig.Links
+): AutoVersionAuthScopeUseCase
+```
+
+Returns a use case that negotiates the API version with the server and then produces an [`AuthenticationScope`](/api/authentication-scope). Invoke the returned use case to obtain the scope:
+
+```kotlin
+val authScopeResult = coreLogic
+    .versionedAuthenticationScope(serverLinks)
+    .invoke()
+
+authScopeResult.fold(
+    { failure -> /* handle */ },
+    { authScope -> authScope.login(email, password) }
+)
+```
+
+---
+
+### `authenticationScopeForConfigId`
+
+```kotlin
+public val authenticationScopeForConfigId: AuthenticationScopeForConfigIdUseCase
+```
+
+A use case that looks up a stored `ServerConfig` by its ID and returns the corresponding `AuthenticationScope`. Useful when a server configuration is already persisted and you want to authenticate against it without re-fetching server links.
+
+---
+
+## KaliumConfigs
+
+`KaliumConfigs` is a `data class` that controls feature flags and SDK behaviour. All fields have defaults so you can start with `KaliumConfigs()` and override only what you need.
+
+```kotlin
+public data class KaliumConfigs(
+    val forceConstantBitrateCalls: Boolean = false,
+    val fileRestrictionState: Lazy<BuildFileRestrictionState> = lazy { BuildFileRestrictionState.NoRestriction },
+    val shouldEncryptData: () -> Boolean = { true },
+    val lowerKeyPackageLimits: Boolean = false,
+    val developmentApiEnabled: Boolean = false,
+    val ignoreSSLCertificatesForUnboundCalls: Boolean = false,
+    val guestRoomLink: Boolean = true,
+    val selfDeletingMessages: Boolean = true,
+    val wipeOnCookieInvalid: Boolean = false,
+    val wipeOnDeviceRemoval: Boolean = false,
+    val wipeOnRootedDevice: Boolean = false,
+    val certPinningConfig: Map<String, List<String>> = emptyMap(),
+    val mlsMigrationInterval: Duration = 24.hours,
+    val limitTeamMembersFetchDuringSlowSync: Int? = null,
+    val maxRemoteSearchResultCount: Int = 30,
+    val enableCalling: Boolean = true,
+    val isMlsResetEnabled: Boolean = false,
+    val securePublicLinkSettings: Boolean = false,
+    val collaboraIntegration: Boolean = false,
+    val isDebug: Boolean = false,
+)
+```
+
+<Tip>
+For production use, keep `shouldEncryptData = { true }` (the default) to ensure both the global database and per-user databases are encrypted with SQLCipher.
+</Tip>
+
+### `BuildFileRestrictionState`
+
+```kotlin
+public sealed interface BuildFileRestrictionState {
+    public data object NoRestriction : BuildFileRestrictionState
+    public data class AllowSome(val allowedType: List<String>) : BuildFileRestrictionState
+}
+```
+
+Controls which MIME types users are allowed to share. Use `AllowSome(listOf("image/png", "image/jpeg"))` to restrict sharing to specific types, or `NoRestriction` (the default) to allow all types.

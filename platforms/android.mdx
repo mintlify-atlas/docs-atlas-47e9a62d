@@ -1,0 +1,196 @@
+---
+title: "Android integration"
+description: "Integrate Kalium into your Android project as an AAR or KMP dependency"
+---
+
+Kalium ships two Android artifact options: a standalone AAR (for Android-only consumers) and a KMP bundle (for projects that also target JVM or iOS). Both expose the same `CoreLogic` entry point.
+
+## Prerequisites
+
+- **JDK 21** (e.g. `openjdk-21-jdk`)
+- **Android `minSdk` 26** or higher
+- **Android `compileSdk` 36**
+- **Git** — required by the Gradle build process
+- `kalium.providerCacheScope` set to `GLOBAL` or `LOCAL` in your `gradle.properties` (no default is provided by Kalium)
+
+<Warning>
+  Encrypted storage (`shouldEncryptData = true`) is strongly recommended in production. Disabling it on devices running Android API below 30 will cause a crash.
+</Warning>
+
+## Adding the Gradle dependency
+
+Kalium publishes two artifacts. Choose one based on your target platforms:
+
+<Tabs>
+  <Tab title="Android-only AAR">
+    Use `logic-android-aar` when your project targets only Android.
+
+    Build command:
+
+    ```bash
+    ./gradlew :logic:bundleAndroidMainAar -PUSE_UNIFIED_CORE_CRYPTO=false
+    ```
+
+    In your `build.gradle.kts`:
+
+    ```kotlin
+    dependencies {
+        implementation(files("path/to/logic-android-aar.aar"))
+    }
+    ```
+  </Tab>
+  <Tab title="KMP bundle (Android + JVM + iOS)">
+    Use `logic-kmp` when your project targets multiple platforms. This artifact requires the unified CoreCrypto KMP library.
+
+    Build command:
+
+    ```bash
+    ./gradlew :logic:bundleAndroidMainAar :logic:jvmJar :logic:allMetadataJar \
+        :logic:sourcesJar :logic:assembleKaliumLogicReleaseXCFramework \
+        -PUSE_UNIFIED_CORE_CRYPTO=true
+    ```
+
+    In your `build.gradle.kts`:
+
+    ```kotlin
+    kotlin {
+        sourceSets {
+            androidMain.dependencies {
+                implementation("com.wire.kalium:logic:<version>")
+            }
+        }
+    }
+    ```
+
+    <Note>
+      The KMP bundle requires `USE_UNIFIED_CORE_CRYPTO=true`. Pass it on the command line or add `USE_UNIFIED_CORE_CRYPTO=true` to your `gradle.properties`.
+    </Note>
+  </Tab>
+</Tabs>
+
+## Setup
+
+<Steps>
+  <Step title="Set compile-time properties">
+    Add the following to your root `gradle.properties`:
+
+    ```properties
+    # Required — no default is provided by Kalium
+    kalium.providerCacheScope=GLOBAL
+
+    # Required for KMP bundle (Android + JVM + iOS)
+    # Set to false for Android-only AAR
+    USE_UNIFIED_CORE_CRYPTO=true
+    ```
+  </Step>
+
+  <Step title="Initialize CoreLogic">
+    Create a single `CoreLogic` instance, typically in your `Application` class.
+
+    The Android `CoreLogic` constructor accepts:
+
+    | Parameter | Type | Description |
+    |---|---|---|
+    | `userAgent` | `String` | HTTP User-Agent string identifying your application |
+    | `appContext` | `Context` | Android application `Context` |
+    | `rootPath` | `String` | Root directory for Kalium data files |
+    | `kaliumConfigs` | `KaliumConfigs` | Feature flags and runtime configuration |
+
+    ```kotlin
+    import android.app.Application
+    import com.wire.kalium.logic.CoreLogic
+    import com.wire.kalium.logic.featureFlags.KaliumConfigs
+
+    class MyApplication : Application() {
+
+        val coreLogic: CoreLogic by lazy {
+            CoreLogic(
+                userAgent = "MyApp/${BuildConfig.VERSION_NAME} Android/${Build.VERSION.RELEASE}",
+                appContext = applicationContext,
+                rootPath = filesDir.absolutePath,
+                kaliumConfigs = KaliumConfigs(
+                    shouldEncryptData = { true },
+                    developmentApiEnabled = BuildConfig.DEBUG,
+                    enableCalling = true,
+                )
+            )
+        }
+    }
+    ```
+  </Step>
+
+  <Step title="Configure KaliumConfigs">
+    `KaliumConfigs` controls feature flags and runtime behaviour. All fields are optional with sensible defaults:
+
+    ```kotlin
+    KaliumConfigs(
+        // Encrypt local database and preferences (recommended in production)
+        // WARNING: disabling on API < 30 causes a crash
+        shouldEncryptData = { true },
+
+        // Allow development/staging API endpoints
+        developmentApiEnabled = false,
+
+        // Enable voice/video calling via AVS
+        enableCalling = true,
+
+        // Self-deleting messages feature flag
+        selfDeletingMessages = true,
+
+        // Wipe data if an invalid cookie is detected
+        wipeOnCookieInvalid = false,
+
+        // Wipe data if remote device removal is detected
+        wipeOnDeviceRemoval = false,
+
+        // Wipe data on rooted device detection
+        wipeOnRootedDevice = false,
+
+        // Certificate pinning: domain -> list of certificate public key hashes
+        certPinningConfig = emptyMap(),
+    )
+    ```
+  </Step>
+
+  <Step title="Register push notification token">
+    After receiving a new FCM token, register it with Kalium using `SaveNotificationTokenUseCase`:
+
+    ```kotlin
+    // Obtain from CoreLogic global scope
+    val saveToken = coreLogic.getGlobalScope().pushNotifications.saveNotificationToken
+
+    // Call from your FirebaseMessagingService.onNewToken callback
+    scope.launch {
+        saveToken(
+            token = fcmToken,
+            type = "GCM",
+            applicationId = BuildConfig.APPLICATION_ID
+        )
+    }
+    ```
+  </Step>
+</Steps>
+
+## Background sync and WorkManager
+
+Kalium uses `androidx.work:work-runtime-ktx` to schedule periodic background sync tasks. The `WorkSchedulerProvider` is automatically configured on Android using `WorkManager`.
+
+Ensure WorkManager is initialised before calling any Kalium APIs that trigger background work. No additional configuration is required if you use the default `WorkManager.initialize()` in your `Application.onCreate()`.
+
+<Note>
+  If you use a custom `WorkManager` configuration (e.g. `Configuration.Builder`), initialise it before constructing `CoreLogic`.
+</Note>
+
+## ProGuard / R8
+
+Each Kalium module ships a `consumer-proguard-rules.pro` file that is automatically applied to AAR consumers. You do not need to add Kalium-specific rules manually when using the AAR artifact.
+
+If you embed Kalium source directly, include the rules from:
+
+```
+core/cryptography/consumer-proguard-rules.pro
+core/logger/consumer-proguard-rules.pro
+core/util/consumer-proguard-rules.pro
+data/network/consumer-proguard-rules.pro
+data/network-model/consumer-proguard-rules.pro
+```

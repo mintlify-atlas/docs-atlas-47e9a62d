@@ -1,0 +1,282 @@
+---
+title: "Conversations"
+description: "Create and manage group conversations and 1:1 conversations"
+---
+
+## Overview
+
+All conversation operations are exposed through `ConversationScope`, accessible from a `UserSessionScope`:
+
+```kotlin
+val conversationScope = userSessionScope.conversations
+```
+
+`ConversationScope` covers the full lifecycle of a conversation — creation, member management, observation, archiving, and deletion.
+
+---
+
+## Creating a group conversation
+
+<Steps>
+  <Step title="Collect member user IDs">
+    Gather the `UserId` values of the people to invite. The creating user is always included automatically.
+  </Step>
+
+  <Step title="Build the conversation options">
+    ```kotlin
+    val options = CreateConversationParam(
+        name = "Project Kalium",
+        // Protocol is resolved from team settings if not overridden
+        protocol = ConversationOptions.Protocol.PROTEUS,
+        mutedStatus = MutedConversationStatus.AllAllowed,
+        access = null,
+        accessRole = null,
+        readReceiptsEnabled = false,
+        typingIndicatorsEnabled = false
+    )
+    ```
+  </Step>
+
+  <Step title="Invoke CreateRegularGroupUseCase">
+    ```kotlin
+    val result = conversationScope.createRegularGroup(
+        name = "Project Kalium",
+        userIdList = listOf(alice, bob, charlie),
+        options = options
+    )
+
+    when (result) {
+        is ConversationCreationResult.Success -> {
+            val conversation = result.conversation
+            navigateTo(conversation.id)
+        }
+        is ConversationCreationResult.Failure -> handleError(result)
+    }
+    ```
+  </Step>
+
+  <Step title="Optionally create a channel instead">
+    Channels are group conversations with open-access semantics. Use `createChannel` with the same signature:
+
+    ```kotlin
+    val result = conversationScope.createChannel(
+        name = "#announcements",
+        userIdList = emptyList(),
+        options = options
+    )
+    ```
+  </Step>
+</Steps>
+
+---
+
+## 1:1 conversations
+
+Use `getOrCreateOneToOneConversationUseCase` to get or lazily create a direct conversation with another user. If no conversation exists, Kalium resolves the correct protocol (MLS or Proteus) based on team settings:
+
+```kotlin
+val result = conversationScope.getOrCreateOneToOneConversationUseCase(
+    otherUserId = targetUserId
+)
+
+when (result) {
+    is CreateConversationResult.Success -> openConversation(result.conversation)
+    is CreateConversationResult.Failure -> handleError(result.coreFailure)
+}
+```
+
+To check if a 1:1 conversation already exists without creating one:
+
+```kotlin
+val exists = conversationScope.isOneToOneConversationCreatedUseCase(otherUserId)
+```
+
+---
+
+## Observing conversation lists
+
+```kotlin
+// Observe all conversations (with details)
+conversationScope.observeConversationListDetails()
+    .collect { conversations: List<ConversationDetails> ->
+        renderList(conversations)
+    }
+
+// With unread event counts and folder info (preferred for main UI)
+conversationScope.observeConversationListDetailsWithEvents()
+    .collect { conversations: List<ConversationDetailsWithEvents> ->
+        renderList(conversations)
+    }
+
+// Observe a single conversation
+conversationScope.observeConversationDetails(conversationId)
+    .collect { details: ConversationDetails ->
+        updateHeader(details)
+    }
+```
+
+---
+
+## Adding and removing members
+
+```kotlin
+// Add members
+val addResult = conversationScope.addMemberToConversationUseCase(
+    conversationId = conversationId,
+    userIdList = listOf(newMemberId)
+)
+
+when (addResult) {
+    AddMemberToConversationUseCase.Result.Success -> { /* done */ }
+    is AddMemberToConversationUseCase.Result.Failure -> handleError(addResult.cause)
+}
+
+// Remove a member
+conversationScope.removeMemberFromConversation(
+    conversationId = conversationId,
+    userId = memberToRemoveId
+)
+
+// Leave a conversation
+conversationScope.leaveConversation(conversationId)
+```
+
+Observe who is currently in a conversation:
+
+```kotlin
+conversationScope.observeConversationMembers(conversationId)
+    .collect { members: List<MemberDetails> ->
+        updateParticipantList(members)
+    }
+```
+
+---
+
+## Conversation types
+
+Kalium models three conversation types via `Conversation.Type`:
+
+<AccordionGroup>
+  <Accordion title="Group">
+    `Conversation.Type.GROUP` — standard multi-participant conversation. Created with
+    `createRegularGroup` or `createChannel`.
+  </Accordion>
+
+  <Accordion title="1:1 (OneOnOne)">
+    `Conversation.Type.ONE_ON_ONE` — direct conversation between two users. Managed by
+    `getOrCreateOneToOneConversationUseCase`.
+  </Accordion>
+
+  <Accordion title="Self conversation">
+    `Conversation.Type.SELF` — a special conversation synced only with the user's own devices.
+    Used internally for cross-device message synchronisation.
+  </Accordion>
+
+  <Accordion title="Team (Connection pending)">
+    `Conversation.Type.CONNECTION_PENDING` — represents a connection request that has not yet been
+    accepted.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Protocol info
+
+Each conversation carries a `Conversation.ProtocolInfo` that indicates the active encryption protocol:
+
+```kotlin
+val result = conversationScope.getConversationProtocolInfo(conversationId)
+
+when (result) {
+    is GetConversationProtocolInfoUseCase.Result.Success -> {
+        when (val info = result.protocolInfo) {
+            is Conversation.ProtocolInfo.Proteus -> {
+                // Legacy pairwise encryption
+            }
+            is Conversation.ProtocolInfo.MLS -> {
+                println("Epoch: ${info.epoch}")
+                println("Cipher suite: ${info.cipherSuite}")
+                println("E2EI verified: ${info.verificationStatus}")
+            }
+            is Conversation.ProtocolInfo.Mixed -> {
+                // Transitional state during Proteus → MLS migration
+            }
+        }
+    }
+    is GetConversationProtocolInfoUseCase.Result.Failure -> handleError(result.storageFailure)
+}
+```
+
+<Note>
+  During a team-wide migration from Proteus to MLS, conversations temporarily enter the `Mixed`
+  protocol state. Sending still works normally throughout this transition.
+</Note>
+
+---
+
+## Muting and archiving
+
+```kotlin
+// Mute a conversation
+conversationScope.updateConversationMutedStatus(
+    conversationId = conversationId,
+    mutedStatus = MutedConversationStatus.OnlyMentionsAndRepliesAllowed,
+    mutedStatusTimestamp = Clock.System.now()
+)
+
+// Archive
+conversationScope.updateConversationArchivedStatus(
+    conversationId = conversationId,
+    shouldArchiveConversation = true,
+    onlyLocally = false
+)
+```
+
+---
+
+## Folders and favourites
+
+Kalium supports user-defined conversation folders and a first-class Favourites folder:
+
+```kotlin
+// Add to favourites
+conversationScope.addConversationToFavorites(conversationId)
+
+// Observe a custom folder
+conversationScope.observeConversationsFromFolder(folderId)
+    .collect { conversations -> /* ... */ }
+
+// Create a folder
+conversationScope.createConversationFolder(name = "Team Alpha")
+```
+
+---
+
+## Guest room links
+
+For group conversations that permit guest access, generate or revoke a shareable invite link:
+
+```kotlin
+conversationScope.generateGuestRoomLink(conversationId)
+
+conversationScope.observeGuestRoomLink(conversationId)
+    .collect { link: String? -> showQrCode(link) }
+
+conversationScope.revokeGuestRoomLink(conversationId)
+```
+
+---
+
+## Typing indicators
+
+```kotlin
+// Notify others that the local user is typing
+conversationScope.sendTypingEvent(
+    conversationId = conversationId,
+    typingStatus = Conversation.TypingIndicatorMode.STARTED
+)
+
+// Observe who is currently typing
+conversationScope.observeUsersTyping(conversationId)
+    .collect { typingUsers: List<UserId> -> showTypingIndicator(typingUsers) }
+```

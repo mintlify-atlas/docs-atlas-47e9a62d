@@ -1,0 +1,203 @@
+---
+title: "JVM integration"
+description: "Use Kalium on JVM for desktop clients, server-side tools, or the CLI application"
+---
+
+Kalium runs on the JVM via Kotlin Multiplatform. The JVM target is used by the bundled CLI sample application and can be consumed from any Gradle JVM project.
+
+## Prerequisites
+
+- **JDK 21** (e.g. `openjdk-21-jdk` on Ubuntu)
+- **Git** — required by the Gradle build process
+- **Native libraries** — `libsodium`, `cryptobox-c`, and `cryptobox4j` (AVS) are required at runtime for cryptography and calling features
+- `kalium.providerCacheScope` set to `GLOBAL` or `LOCAL` in your `gradle.properties` (no default is provided by Kalium)
+
+## Building native libraries
+
+On macOS 12, run `make` from the project root to download and compile the native libraries from source. The output is written to `./native/libs`:
+
+```bash
+make
+```
+
+Always pass the library path as a JVM system property when running tasks that require native libraries:
+
+```bash
+./gradlew jvmTest -Djava.library.path=./native/libs
+```
+
+## Adding the Gradle dependency
+
+Add the KMP bundle artifact to your project. Because the JVM target is part of the `logic-kmp` bundle, `USE_UNIFIED_CORE_CRYPTO` must be `true`:
+
+```bash
+./gradlew :logic:bundleAndroidMainAar :logic:jvmJar :logic:allMetadataJar \
+    :logic:sourcesJar :logic:assembleKaliumLogicReleaseXCFramework \
+    -PUSE_UNIFIED_CORE_CRYPTO=true
+```
+
+In your `build.gradle.kts`:
+
+```kotlin
+kotlin {
+    jvm()
+    sourceSets {
+        jvmMain.dependencies {
+            implementation("com.wire.kalium:logic:<version>")
+        }
+    }
+}
+```
+
+## Setup
+
+<Steps>
+  <Step title="Set compile-time properties">
+    Add the following to your root `gradle.properties`:
+
+    ```properties
+    # Required — no default is provided by Kalium
+    kalium.providerCacheScope=GLOBAL
+
+    # Required for the KMP bundle (includes JVM)
+    USE_UNIFIED_CORE_CRYPTO=true
+    ```
+
+    The `kalium.providerCacheScope` flag controls in-memory cache sharing between provider instances:
+
+    | Value | Behaviour |
+    |---|---|
+    | `GLOBAL` | All provider instances share a single process-global cache |
+    | `LOCAL` | Each provider instance maintains its own independent cache |
+  </Step>
+
+  <Step title="Initialize CoreLogic">
+    Create a single `CoreLogic` instance. The JVM constructor accepts:
+
+    | Parameter | Type | Default | Description |
+    |---|---|---|---|
+    | `rootPath` | `String` | — | Root directory for Kalium data files |
+    | `kaliumConfigs` | `KaliumConfigs` | — | Feature flags and runtime configuration |
+    | `userAgent` | `String` | — | HTTP User-Agent string for your application |
+    | `useInMemoryStorage` | `Boolean` | `false` | Use in-memory storage instead of file-backed (useful for tests) |
+
+    ```kotlin
+    import com.wire.kalium.logic.CoreLogic
+    import com.wire.kalium.logic.featureFlags.KaliumConfigs
+
+    val coreLogic = CoreLogic(
+        rootPath = System.getProperty("user.home") + "/.myapp/kalium",
+        kaliumConfigs = KaliumConfigs(
+            shouldEncryptData = { false }, // JVM: encryption optional
+            developmentApiEnabled = false,
+            enableCalling = true,
+        ),
+        userAgent = "MyDesktopApp/1.0 JVM/${System.getProperty("java.version")}",
+    )
+    ```
+
+    <Note>
+      On JVM, database encryption is optional. The passphrase is set to `null` by default. If you need encrypted storage, set `shouldEncryptData = { true }` in `KaliumConfigs`.
+    </Note>
+  </Step>
+
+  <Step title="Run with native libraries">
+    Pass the native library path as a JVM system property whenever you run an application or tests that use cryptography or calling features:
+
+    ```bash
+    java -Djava.library.path=./native/libs -jar myapp.jar
+    ```
+
+    Or when using Gradle run tasks:
+
+    ```bash
+    ./gradlew :myModule:run -Djava.library.path=./native/libs
+    ```
+  </Step>
+</Steps>
+
+## CLI sample application
+
+Kalium ships a fully functional command-line application in the `:sample:cli` module. It demonstrates login, messaging, group management, and more.
+
+### Building and running
+
+<CodeGroup>
+
+```bash Build and run (fat JAR)
+./gradlew :sample:cli:assemble
+java -jar sample/cli/build/libs/cli.jar login \
+    --email <email> \
+    --password <password> \
+    listen-group
+```
+
+```bash Run without persistent JAR
+./gradlew :sample:cli:run \
+    --console=plain \
+    --quiet \
+    --args="login --email <email> --password <password> listen-group"
+```
+
+```bash Native binary (macOS ARM64)
+./gradlew :sample:cli:macosArm64Binaries
+./sample/cli/build/bin/macosArm64/debugExecutable/cli.kexe login
+```
+
+</CodeGroup>
+
+<Note>
+  The fat JAR task (`jvmJar`) is configured in `sample/cli/build.gradle.kts` to bundle all runtime dependencies and set `Main-Class`. Run tasks automatically inject `-Djava.library.path=/usr/local/lib/:./native/libs`.
+</Note>
+
+### Available CLI commands
+
+All commands are subcommands of `login`. Run `login --help` for full usage:
+
+```bash
+Usage: cliapplication login [OPTIONS] COMMAND [ARGS]...
+
+Options:
+  -e, --email TEXT     Account email
+  -p, --password TEXT  Account password
+  --environment TEXT   Choose backend environment: can be production, staging
+                       or an URL to a server configuration
+  -h, --help           Show this message and exit
+
+Commands:
+  create-group
+  listen-group
+  delete-client
+  add-member
+  remove-member
+  console
+  refill-key-packages
+  mark-as-read                Mark a conversation as read
+  update-supported-protocols
+```
+
+| Command | Description |
+|---|---|
+| `create-group` | Create a new group conversation |
+| `listen-group` | Receive and send text messages in real time |
+| `add-member` | Add a user to a group conversation |
+| `remove-member` | Remove another client from your account remotely |
+| `delete-client` | Delete a registered client |
+| `console` | Interactive console session |
+| `refill-key-packages` | Refill MLS key packages |
+| `mark-as-read` | Mark a conversation as read |
+| `update-supported-protocols` | Update the protocols supported by the account |
+
+## Running tests
+
+```bash
+# JVM unit tests (requires native libraries)
+./gradlew jvmTest -Djava.library.path=./native/libs
+
+# Single test class
+./gradlew :logic:jvmTest \
+    --tests "com.wire.kalium.logic.feature.auth.LoginUseCaseTest"
+
+# Code coverage
+./gradlew jvmTest koverXmlReport -Djava.library.path=./native/libs
+```

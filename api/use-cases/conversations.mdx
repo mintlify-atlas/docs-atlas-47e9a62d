@@ -1,0 +1,387 @@
+---
+title: "Conversation use cases"
+description: Use cases for creating, observing, joining, and managing conversations. All are accessible via `UserSessionScope.conversations` (a `ConversationScope` instance).
+---
+
+<AccordionGroup>
+
+<Accordion title="GetConversationsUseCase (getConversations)">
+
+Retrieves the full list of conversations for the current user as a `Flow`.
+
+```kotlin
+class GetConversationsUseCase {
+    suspend operator fun invoke(): Result
+}
+
+sealed class Result {
+    data class Success(val convFlow: Flow<List<Conversation>>) : Result()
+    data class Failure(val storageFailure: StorageFailure) : Result()
+}
+```
+
+Subscribe to `Success.convFlow` to receive live updates whenever the conversation list changes.
+
+**Example**
+
+```kotlin
+when (val result = conversationScope.getConversations()) {
+    is GetConversationsUseCase.Result.Success -> result.convFlow.collect { conversations ->
+        // update UI
+    }
+    is GetConversationsUseCase.Result.Failure -> { /* handle error */ }
+}
+```
+
+</Accordion>
+
+<Accordion title="ObserveConversationListDetailsUseCase (observeConversationListDetails)">
+
+Returns a `Flow<List<ConversationDetails>>` that emits the full detail model for every conversation, including member and metadata info. Updated reactively whenever any conversation changes.
+
+```kotlin
+interface ObserveConversationListDetailsUseCase {
+    operator fun invoke(fromArchive: Boolean): Flow<List<ConversationDetails>>
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `fromArchive` | `Boolean` | When `true`, returns archived conversations instead of the active list. |
+
+</Accordion>
+
+<Accordion title="ObserveConversationDetailsUseCase (observeConversationDetails)">
+
+Observes the detail model for a single conversation.
+
+```kotlin
+class ObserveConversationDetailsUseCase {
+    operator fun invoke(conversationId: ConversationId): Flow<ConversationDetails>
+}
+```
+
+Emits a new `ConversationDetails` value whenever the conversation's metadata, members, or status changes.
+
+</Accordion>
+
+<Accordion title="GetOrCreateOneToOneConversationUseCase (getOrCreateOneToOneConversationUseCase)">
+
+Retrieves an existing 1:1 conversation with another user, or creates one if it does not exist yet. Handles both Proteus and MLS protocols transparently.
+
+```kotlin
+interface GetOrCreateOneToOneConversationUseCase {
+    suspend operator fun invoke(otherUserId: UserId): CreateConversationResult
+}
+
+sealed class CreateConversationResult {
+    data class Success(val conversation: Conversation) : CreateConversationResult()
+    data class Failure(val coreFailure: CoreFailure) : CreateConversationResult()
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `otherUserId` | `UserId` | The qualified user ID of the other participant. |
+
+</Accordion>
+
+<Accordion title="CreateRegularGroupUseCase (createRegularGroup)">
+
+Creates a new group conversation with specified members.
+
+```kotlin
+interface CreateRegularGroupUseCase {
+    suspend operator fun invoke(
+        name: String,
+        userIdList: List<UserId>,
+        options: CreateConversationParam,
+    ): ConversationCreationResult
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `name` | `String` | Display name for the group. |
+| `userIdList` | `List<UserId>` | Initial member list (excluding self, who is always added). |
+| `options` | `CreateConversationParam` | Protocol, access settings, team ID, and other creation options. |
+
+**Return type** — `ConversationCreationResult` with `Success(conversation)` or `Failure(coreFailure)`.
+
+</Accordion>
+
+<Accordion title="AddMemberToConversationUseCase (addMemberToConversationUseCase)">
+
+Adds one or more users to an existing group conversation. Handles MLS leaf node errors by automatically resetting the MLS group.
+
+```kotlin
+interface AddMemberToConversationUseCase {
+    suspend operator fun invoke(
+        conversationId: ConversationId,
+        userIdList: List<UserId>,
+    ): Result
+}
+
+sealed interface Result {
+    data object Success : Result
+    data class Failure(val cause: CoreFailure) : Result
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `conversationId` | `ConversationId` | The group conversation to add members to. |
+| `userIdList` | `List<UserId>` | Users to add. |
+
+</Accordion>
+
+<Accordion title="RemoveMemberFromConversationUseCase (removeMemberFromConversation)">
+
+Removes a specific member from a group conversation.
+
+```kotlin
+interface RemoveMemberFromConversationUseCase {
+    suspend operator fun invoke(
+        conversationId: ConversationId,
+        userIdToRemove: UserId,
+    ): Result
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `conversationId` | `ConversationId` | Target conversation. |
+| `userIdToRemove` | `UserId` | The user to remove. |
+
+Returns `RemoveMemberFromConversationUseCase.Result` with `Success` or `Failure(cause)`.
+
+</Accordion>
+
+<Accordion title="LeaveConversationUseCase (leaveConversation)">
+
+Removes the current (self) user from a group conversation. The conversation record is retained locally.
+
+```kotlin
+interface LeaveConversationUseCase {
+    suspend operator fun invoke(
+        conversationId: ConversationId,
+    ): RemoveMemberFromConversationUseCase.Result
+}
+```
+
+Delegates to `RemoveMemberFromConversationUseCase` using `selfUserId` as the member to remove.
+
+</Accordion>
+
+<Accordion title="GetConversationProtocolInfoUseCase (getConversationProtocolInfo)">
+
+Retrieves the protocol information (Proteus or MLS) for a conversation.
+
+```kotlin
+interface GetConversationProtocolInfoUseCase {
+    suspend operator fun invoke(conversationId: ConversationId): Result
+
+    sealed class Result {
+        data class Success(val protocolInfo: Conversation.ProtocolInfo) : Result()
+        data class Failure(val storageFailure: StorageFailure) : Result()
+    }
+}
+```
+
+`Conversation.ProtocolInfo` contains the protocol type and, for MLS conversations, the group ID, epoch, and cipher suite.
+
+</Accordion>
+
+<Accordion title="GetConversationUnreadEventsCountUseCase (getConversationUnreadEventsCountUseCase)">
+
+Returns the total number of unread events (messages, pings, missed calls, etc.) in a conversation.
+
+```kotlin
+interface GetConversationUnreadEventsCountUseCase {
+    suspend operator fun invoke(conversationId: ConversationId): Result
+
+    sealed class Result {
+        data class Success(val amount: Long) : Result()
+        data class Failure(val storageFailure: StorageFailure) : Result()
+    }
+}
+```
+
+</Accordion>
+
+<Accordion title="JoinConversationViaCodeUseCase (joinConversationViaCode)">
+
+Joins a conversation using a guest-link invite code and key, optionally with a password for password-protected links.
+
+```kotlin
+class JoinConversationViaCodeUseCase {
+    suspend operator fun invoke(
+        code: String,
+        key: String,
+        domain: String?,
+        password: String?,
+    ): Result
+}
+```
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `code` | `String` | Invite code extracted from the deep link. |
+| `key` | `String` | Key extracted from the deep link. |
+| `domain` | `String?` | Optional domain for federated backends. |
+| `password` | `String?` | Password for password-protected links. |
+
+**Return type** — `JoinConversationViaCodeUseCase.Result`
+
+| Variant | Description |
+|---|---|
+| `Success.Changed(conversationId)` | Joined successfully; membership changed. |
+| `Success.Unchanged(conversationId?)` | Already a member or no change was needed. |
+| `Failure.IncorrectPassword` | Wrong password supplied. |
+| `Failure.Generic(failure)` | Network or unexpected error. |
+
+</Accordion>
+
+<Accordion title="CheckConversationInviteCodeUseCase (checkIConversationInviteCode)">
+
+Validates an invite code and returns information about the target conversation before the user decides to join.
+
+```kotlin
+class CheckConversationInviteCodeUseCase {
+    suspend operator fun invoke(
+        code: String,
+        key: String,
+        domain: String?,
+    ): Result
+}
+```
+
+**Return type** — `CheckConversationInviteCodeUseCase.Result`
+
+| Variant | Description |
+|---|---|
+| `Success(name?, conversationId, isSelfMember, isPasswordProtected)` | Code is valid; the user can be shown details before joining. |
+| `Failure.InvalidCodeOrKey` | The code/key pair is not valid. |
+| `Failure.RequestingUserIsNotATeamMember` | User must be a team member to use this link. |
+| `Failure.AccessDenied` | Access to this conversation is not permitted. |
+| `Failure.ConversationNotFound` | Conversation does not exist. |
+| `Failure.GuestLinksDisabled` | Guest links are disabled for this conversation or team. |
+| `Failure.Generic(failure)` | Network or unexpected error. |
+
+</Accordion>
+
+<Accordion title="ObserveConversationMembersUseCase (observeConversationMembers)">
+
+Observes the member list for a conversation as a `Flow`.
+
+```kotlin
+class ObserveConversationMembersUseCase {
+    operator fun invoke(conversationId: ConversationId): Flow<MembersInfo>
+}
+```
+
+`MembersInfo` contains the self member and the list of other participants with their roles.
+
+</Accordion>
+
+<Accordion title="RenameConversationUseCase (renameConversation)">
+
+Renames a group conversation. Sends a system message and notifies all participants.
+
+```kotlin
+class RenameConversationUseCase {
+    suspend operator fun invoke(
+        conversationId: ConversationId,
+        conversationName: String,
+    ): RenameConversationResult
+}
+```
+
+**Return type** — `RenameConversationResult` with `Success` or `Failure(coreFailure)`.
+
+</Accordion>
+
+<Accordion title="ClearConversationContentUseCase (clearConversationContent)">
+
+Deletes all messages from a conversation locally and notifies other devices.
+
+```kotlin
+class ClearConversationContentUseCase {
+    suspend operator fun invoke(conversationId: ConversationId): ClearConversationContentUseCase.Result
+}
+```
+
+</Accordion>
+
+<Accordion title="GenerateGuestRoomLinkUseCase (generateGuestRoomLink)">
+
+Generates a guest room link (invite code) for a conversation.
+
+```kotlin
+interface GenerateGuestRoomLinkUseCase {
+    suspend operator fun invoke(conversationId: ConversationId): GenerateGuestRoomLinkResult
+}
+```
+
+Returns the link URI on success.
+
+</Accordion>
+
+<Accordion title="ObserveGuestRoomLinkUseCase (observeGuestRoomLink)">
+
+Observes the current guest room link for a conversation.
+
+```kotlin
+interface ObserveGuestRoomLinkUseCase {
+    operator fun invoke(conversationId: ConversationId): Flow<ConversationGuestLink?>
+}
+```
+
+Emits `null` when the link does not exist or is revoked.
+
+</Accordion>
+
+<Accordion title="SendTypingEventUseCase (sendTypingEvent)">
+
+Broadcasts a typing start or stop event to all participants in a conversation.
+
+```kotlin
+class SendTypingEventUseCase {
+    suspend operator fun invoke(
+        conversationId: ConversationId,
+        typingStatus: Conversation.TypingIndicatorMode,
+    )
+}
+```
+
+</Accordion>
+
+<Accordion title="UpdateConversationMutedStatusUseCase (updateConversationMutedStatus)">
+
+Updates the muted status of a conversation (mute all notifications, mute mentions only, or unmuted).
+
+```kotlin
+interface UpdateConversationMutedStatusUseCase {
+    suspend operator fun invoke(
+        conversationId: ConversationId,
+        mutedStatus: MutedConversationStatus,
+        mutedStatusTimestamp: Long,
+    ): Result
+}
+```
+
+</Accordion>
+
+</AccordionGroup>

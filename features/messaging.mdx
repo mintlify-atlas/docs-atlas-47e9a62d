@@ -1,0 +1,270 @@
+---
+title: "Messaging"
+description: "Send and receive text messages, assets, reactions, and self-deleting messages"
+---
+
+## Overview
+
+All messaging operations are grouped under `MessageScope`, accessible from a `UserSessionScope`:
+
+```kotlin
+val messageScope = userSessionScope.messages
+```
+
+`MessageScope` exposes typed use cases for every message action. Messages are automatically encrypted before sending and decrypted on receipt — the encryption layer is transparent to consumers (see [End-to-end encryption](/features/encryption)).
+
+<Note>
+  `MessageScope` requires sync to have completed at least once (`SlowSyncStatus.Complete`) before
+  sending. All send use cases wait internally for sync before proceeding.
+</Note>
+
+---
+
+## Sending messages
+
+<Tabs>
+  <Tab title="Text">
+    Use `sendTextMessage` to send a plain-text message to any conversation:
+
+    ```kotlin
+    val result = messageScope.sendTextMessage(
+        conversationId = conversationId,
+        text = "Hello, world!"
+    )
+
+    when (result) {
+        MessageOperationResult.Success -> { /* sent */ }
+        is MessageOperationResult.Failure -> { /* handle failure */ }
+    }
+    ```
+
+    You can attach mentions and quote a previous message:
+
+    ```kotlin
+    messageScope.sendTextMessage(
+        conversationId = conversationId,
+        text = "Hey @alice, see above",
+        mentions = listOf(
+            MessageMention(
+                start = 4,
+                length = 6,
+                userId = aliceUserId
+            )
+        ),
+        quotedMessageId = originalMessageId
+    )
+    ```
+  </Tab>
+
+  <Tab title="Assets">
+    Use `sendAssetMessage` (`ScheduleNewAssetMessageUseCase`) to upload and send a file, image, or audio clip. The asset is uploaded to the Wire backend and then referenced in an encrypted message:
+
+    ```kotlin
+    val result = messageScope.sendAssetMessage(
+        conversationId = conversationId,
+        assetDataPath = localFilePath,
+        assetDataSize = fileBytes.size.toLong(),
+        assetName = "photo.jpg",
+        assetMimeType = "image/jpeg",
+        assetWidth = 1280,
+        assetHeight = 720,
+        audioLengthInMs = 0L
+    )
+    ```
+
+    <Note>
+      File sharing can be restricted at the team level. `sendAssetMessage` checks
+      `ObserveFileSharingStatusUseCase` before uploading.
+    </Note>
+  </Tab>
+
+  <Tab title="Edited text">
+    To edit a previously sent message, use `sendEditTextMessage`:
+
+    ```kotlin
+    messageScope.sendEditTextMessage(
+        conversationId = conversationId,
+        messageId = existingMessageId,
+        text = "Corrected text",
+        mentions = emptyList(),
+        quotedMessageId = null
+    )
+    ```
+  </Tab>
+
+  <Tab title="Knock (ping)">
+    A knock is a lightweight ping notification:
+
+    ```kotlin
+    messageScope.sendKnock(
+        conversationId = conversationId,
+        hotKnock = false
+    )
+    ```
+  </Tab>
+
+  <Tab title="Location">
+    Share a geographic location:
+
+    ```kotlin
+    messageScope.sendLocation(
+        conversationId = conversationId,
+        latitude = 48.8566f,
+        longitude = 2.3522f,
+        name = "Paris",
+        zoom = 12
+    )
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## Receiving messages
+
+Messages arrive through Kalium's internal sync engine. Observe them reactively using `Flow`-based use cases:
+
+```kotlin
+// Observe a specific message by ID
+messageScope.observeMessageById(messageId)
+    .collect { message: Message? ->
+        // update UI
+    }
+
+// Fetch recent messages for a conversation
+val messages = messageScope.getRecentMessages(
+    conversationId = conversationId,
+    limit = 50
+)
+```
+
+### Notifications
+
+To observe unread message notifications across all conversations:
+
+```kotlin
+messageScope.getNotifications()
+    .collect { notifications: List<LocalNotification> ->
+        notifications.forEach { show(it) }
+    }
+```
+
+Mark notifications as handled with `markMessagesAsNotified`:
+
+```kotlin
+messageScope.markMessagesAsNotified(
+    conversationId = conversationId
+)
+```
+
+---
+
+## Reactions
+
+Toggle an emoji reaction on any message. Calling the use case a second time with the same emoji removes the reaction:
+
+```kotlin
+messageScope.toggleReaction(
+    conversationId = conversationId,
+    messageId = messageId,
+    reactionEmoji = "\uD83D\uDC4D" // 👍
+)
+
+// Observe reactions for a message
+messageScope.observeMessageReactions(conversationId, messageId)
+    .collect { reactions: List<MessageReaction> -> /* ... */ }
+```
+
+---
+
+## Self-deleting messages
+
+Messages can be configured to auto-delete after a timer expires. The timer is set at the conversation level and applied automatically by `sendTextMessage`:
+
+```kotlin
+// Update the conversation-level self-deletion timer
+conversationScope.updateMessageTimer(
+    conversationId = conversationId,
+    duration = 60_000L // milliseconds
+)
+
+// Sending is unchanged — the timer is applied automatically
+messageScope.sendTextMessage(
+    conversationId = conversationId,
+    text = "This message will self-destruct"
+)
+```
+
+To manually enqueue deletion of a specific message:
+
+```kotlin
+messageScope.enqueueMessageSelfDeletion(
+    conversationId = conversationId,
+    messageId = messageId
+)
+```
+
+---
+
+## Message drafts
+
+Kalium persists unsent message drafts per conversation:
+
+```kotlin
+// Save a draft
+messageScope.saveMessageDraftUseCase(MessageDraft(
+    conversationId = conversationId,
+    text = "Work in progress...",
+    editMessageId = null,
+    quotedMessageId = null,
+    selectedMentionList = emptyList()
+))
+
+// Restore a draft
+val draft = messageScope.getMessageDraftUseCase(conversationId)
+
+// Discard a draft
+messageScope.removeMessageDraftUseCase(conversationId)
+```
+
+---
+
+## Deleting messages
+
+Delete a sent message for yourself or for everyone (where permitted):
+
+```kotlin
+messageScope.deleteMessage(
+    conversationId = conversationId,
+    messageId = messageId,
+    deleteForEveryone = true
+)
+```
+
+---
+
+## Searching messages
+
+```kotlin
+// Search within a single conversation
+messageScope.searchMessagesInConversation(
+    conversationId = conversationId,
+    searchTerm = "quarterly report"
+)
+
+// Search across all conversations
+messageScope.searchMessagesGlobally(searchTerm = "quarterly report")
+```
+
+---
+
+## Read receipts
+
+Kalium tracks delivery and read confirmations automatically via `SendConfirmationUseCase`. Read receipts respect the user's `readReceiptsStatus` setting stored in `UserPropertyRepository`.
+
+Observe receipts for a specific message:
+
+```kotlin
+messageScope.observeMessageReceipts(conversationId, messageId)
+    .collect { receipts: List<DetailedDeliveryStatus> -> /* ... */ }
+```

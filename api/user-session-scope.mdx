@@ -1,0 +1,338 @@
+---
+title: "UserSessionScope"
+description: "All authenticated per-user operations — messages, conversations, calls, users, and more."
+---
+
+## Overview
+
+`UserSessionScope` is the scope for everything that requires an authenticated user. Each scope instance is tied to a single `UserId` and manages its own `CoroutineScope` (`SupervisorJob`). The scope is **cached** by `CoreLogic` — calling `getSessionScope(userId)` or `sessionScope(userId) {}` multiple times returns the same instance.
+
+### Lifecycle
+
+A `UserSessionScope` is created on first access and remains active until the user logs out or the session is deleted via `GlobalKaliumScope.deleteSession(userId)`. On logout, the scope's coroutine job is cancelled and all in-progress work is stopped.
+
+<Note>
+Do not cache sub-scope references (e.g. `val msgs = sessionScope.messages`) outside the `sessionScope { }` lambda. Sub-scopes are lazily created and some are re-created on each property access. Obtain them fresh each time.
+</Note>
+
+### Accessing the scope
+
+```kotlin
+// Lambda DSL — preferred for one-off operations
+coreLogic.sessionScope(userId) {
+    val result = conversations.getConversationList()
+}
+
+// Direct reference — useful for long-lived observers
+val scope: UserSessionScope = coreLogic.getSessionScope(userId)
+scope.messages.getRecentMessages(conversationId)
+```
+
+---
+
+## Sub-scopes
+
+### Messages
+
+<ResponseField name="messages" type="MessageScope">
+  Sending, receiving, deleting, reacting to, and observing messages. Also covers asset uploads/downloads, read receipts, self-deleting messages, and message drafts.
+
+  <Expandable title="Key operations">
+    - `sendTextMessage` — send a plain-text message to a conversation
+    - `sendAssetMessage` — upload and send a file or image
+    - `deleteMessage` — delete a message for self or for everyone
+    - `getRecentMessages` — paginated list of messages in a conversation
+    - `observeMessageById` — `Flow` of a single message by ID
+    - `toggleReaction` — add or retract an emoji reaction
+    - `observeMessageReactions` — `Flow` of reactions for a message
+    - `markMessagesAsNotified` — mark notifications as handled
+    - `enqueueMessageSelfDeletion` — schedule self-deletion for a message
+  </Expandable>
+
+  ```kotlin
+  coreLogic.sessionScope(userId) {
+      messages.sendTextMessage(
+          conversationId = conversationId,
+          text = "Hello!"
+      )
+  }
+  ```
+</ResponseField>
+
+---
+
+### Conversations
+
+<ResponseField name="conversations" type="ConversationScope">
+  Creating, fetching, and managing conversations. Covers group creation and membership, MLS/Proteus protocol selection, conversation metadata, and folder management.
+
+  <Expandable title="Key operations">
+    - `getConversations` — list all conversations for the user
+    - `observeConversationListDetails` — `Flow` of conversation list with details
+    - `createRegularGroup` — create a new group conversation
+    - `addMemberToConversationUseCase` — add members to a conversation
+    - `removeMemberFromConversation` — remove members from a group
+    - `renameConversation` — rename a conversation
+    - `leaveConversation` — leave a group conversation
+    - `getConversationProtocolInfo` — fetch MLS/Proteus protocol details
+    - `observeConversationMembers` — `Flow` of conversation member list
+  </Expandable>
+</ResponseField>
+
+---
+
+### Calls
+
+<ResponseField name="calls" type="CallsScope">
+  Starting, answering, and ending voice/video calls (powered by AVS). Covers call state observation, mute, camera, and screen-sharing controls.
+
+  <Expandable title="Key operations">
+    - `startCall` — initiate an outgoing call
+    - `answerCall` — accept an incoming call
+    - `endCall` — hang up
+    - `observeOngoingCalls` — `Flow` of active ongoing calls
+    - `getIncomingCalls` — `Flow` of incoming call events
+    - `muteCall` / `unMuteCall` — toggle microphone
+    - `setVideoSendState` — enable/disable camera video
+    - `establishedCall` — observe the current established call
+  </Expandable>
+
+  ```kotlin
+  coreLogic.sessionScope(userId) {
+      calls.getIncomingCalls().collect { incomingCall ->
+          // show incoming call UI
+      }
+  }
+  ```
+</ResponseField>
+
+---
+
+### Users
+
+<ResponseField name="users" type="UserScope">
+  Self-user and other-user profile operations: fetching and updating profiles, avatars, availability status, E2EI certificates, and team membership.
+
+  <Expandable title="Key operations">
+    - `getSelfUser` — fetch the authenticated user's own profile
+    - `observeSelfUser` — `Flow` of the authenticated user's profile
+    - `updateSelfAvailability` — set presence status (available, busy, away, none)
+    - `updateSelfDisplayName` — update the display name
+    - `uploadUserAvatar` — upload a new profile picture
+    - `getPublicUser` — fetch another user's public profile
+    - `observeUser` — `Flow` of another user's profile
+    - `getE2EICertificate` — fetch the E2EI (end-to-end identity) certificate
+    - `refreshUsers` — refresh user metadata from the backend
+  </Expandable>
+</ResponseField>
+
+---
+
+### Clients
+
+<ResponseField name="client" type="ClientScope">
+  Device-client registration, listing, and removal. Handles MLS client setup, key package management, and Proteus session migration.
+
+  <Expandable title="Key operations">
+    - `getOrRegister` — register a new client (device) or return the existing one
+    - `needsToRegisterClient` — check whether a client needs to be registered
+    - `fetchSelfClients` — fetch the list of all registered clients for the self user
+    - `getOtherUserClients` — `Flow` of clients for any other user
+    - `deleteClient` — remove a client device
+    - `mlsKeyPackageCountUseCase` — check and refill MLS key packages
+    - `getProteusFingerprint` — get the Proteus fingerprint for the current client
+  </Expandable>
+</ResponseField>
+
+---
+
+### Backup
+
+<ResponseField name="backup" type="BackupScope">
+  Create and restore encrypted local backups of the user's conversation history and cryptographic state.
+
+  <Expandable title="Key operations">
+    - `create` — create a password-protected backup archive
+    - `restore` — restore from a backup archive
+    - `backupAndUploadCryptoState` — back up MLS cryptographic state to a remote location (Nomad integration)
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="multiPlatformBackup" type="MultiPlatformBackupScope">
+  Cross-platform backup operations compatible with Wire's multi-platform backup format.
+
+  <Expandable title="Key operations">
+    - `create` — create a cross-platform backup
+    - `restore` — restore from a cross-platform backup
+  </Expandable>
+</ResponseField>
+
+---
+
+### Connections
+
+<ResponseField name="connection" type="ConnectionScope">
+  Sending, accepting, ignoring, and cancelling connection requests between users.
+
+  <Expandable title="Key operations">
+    - `sendConnectionRequest` — send a connection request to another user
+    - `acceptConnectionRequest` — accept an incoming request
+    - `ignoreConnectionRequest` — ignore an incoming request
+    - `cancelConnectionRequest` — retract an outgoing request
+    - `observeConnectionList` — `Flow` of pending connection requests
+  </Expandable>
+</ResponseField>
+
+---
+
+### Teams
+
+<ResponseField name="team" type="TeamScope">
+  Fetching and observing team information for enterprise Wire accounts.
+
+  <Expandable title="Key operations">
+    - `fetchTeamById` — fetch team metadata from the backend
+    - `fetchMembersForTeam` — fetch the member list for a team
+    - `isSelfATeamMember` — check whether the self user belongs to a team
+    - `observeTeam` — `Flow` of the team the self user belongs to
+  </Expandable>
+</ResponseField>
+
+---
+
+### Search
+
+<ResponseField name="search" type="SearchScope">
+  Searching for Wire users by name, handle, or email address, with federation support.
+
+  <Expandable title="Key operations">
+    - `searchPublicUsers` — search for users on any Wire backend
+    - `searchUsersInConversation` — search within an existing conversation
+    - `searchMembersForTeam` — search within the self user's team
+  </Expandable>
+</ResponseField>
+
+---
+
+### Services
+
+<ResponseField name="service" type="ServiceScope">
+  Listing and managing bots (Wire Services / integrations) that can be added to group conversations.
+</ResponseField>
+
+---
+
+### Cells
+
+<ResponseField name="cells" type="CellsScope">
+  Wire Cells integration — file storage and sharing using the Cells backend. Manages attachment drafts, published attachments, and public links.
+</ResponseField>
+
+---
+
+### Channels
+
+<ResponseField name="channels" type="ChannelsScope">
+  Wire Channels — broadcast-style conversations with enhanced admin controls.
+</ResponseField>
+
+---
+
+## Notable top-level use cases
+
+<ResponseField name="logout" type="LogoutUseCase">
+  Logs the user out, cleans up local data, cancels the session scope, and invokes the registered logout callback.
+
+  ```kotlin
+  coreLogic.sessionScope(userId) {
+      logout(reason = LogoutReason.SELF_SOFT_LOGOUT, waitUntilCompletes = true)
+  }
+  ```
+</ResponseField>
+
+<ResponseField name="syncManager" type="SyncManager">
+  Controls the incremental sync (event processing) pipeline. Observe `syncStateObserver` for the current sync state.
+
+  <Note>Deprecated in favour of `syncExecutor` / `syncStateObserver`. Retained for compatibility.</Note>
+</ResponseField>
+
+<ResponseField name="syncExecutor" type="SyncExecutor">
+  Drives the sync lifecycle — starts sync when the device comes online and stops it on logout.
+</ResponseField>
+
+<ResponseField name="observeSyncState" type="ObserveSyncStateUseCase">
+  Emits a `Flow<SyncState>` reflecting whether the client is syncing, waiting, or idle.
+</ResponseField>
+
+<ResponseField name="isMLSEnabled" type="IsMLSEnabledUseCase">
+  Returns `true` when the Messaging Layer Security (MLS) protocol is enabled for this account.
+</ResponseField>
+
+<ResponseField name="isE2EIEnabled" type="IsE2EIEnabledUseCase">
+  Returns `true` when end-to-end identity (E2EI / Verified Conversations) is enforced for this account.
+</ResponseField>
+
+<ResponseField name="observeE2EIRequired" type="ObserveE2EIRequiredUseCase">
+  Emits whether E2EI enrollment is currently required (e.g. grace period has expired).
+</ResponseField>
+
+<ResponseField name="checkCrlRevocationList" type="CheckCrlRevocationListUseCase">
+  Checks the Certificate Revocation Lists for this user's E2EI certificates.
+</ResponseField>
+
+<ResponseField name="kaliumFileSystem" type="KaliumFileSystem">
+  Provides access to the user-scoped file system abstraction for reading and writing assets, cache files, and backups.
+</ResponseField>
+
+<ResponseField name="qualifiedIdMapper" type="QualifiedIdMapper">
+  Resolves unqualified IDs (e.g. plain user IDs from older API responses) to fully-qualified IDs that include the domain.
+</ResponseField>
+
+<ResponseField name="federatedIdMapper" type="FederatedIdMapper">
+  Maps user and conversation IDs across federation domains.
+</ResponseField>
+
+---
+
+## Example: sending a text message
+
+```kotlin
+import com.wire.kalium.logic.CoreLogic
+import com.wire.kalium.logic.data.id.ConversationId
+import com.wire.kalium.logic.data.user.UserId
+import com.wire.kalium.logic.feature.message.MessageOperationResult
+
+suspend fun sendMessage(
+    coreLogic: CoreLogic,
+    userId: UserId,
+    conversationId: ConversationId,
+    text: String
+) {
+    coreLogic.sessionScope(userId) {
+        val result = messages.sendTextMessage(
+            conversationId = conversationId,
+            text = text
+        )
+        when (result) {
+            is MessageOperationResult.Success -> println("Message sent")
+            is MessageOperationResult.Failure -> println("Failed to send: ${result.error}")
+        }
+    }
+}
+```
+
+## Example: observing conversations
+
+```kotlin
+suspend fun observeConversations(
+    coreLogic: CoreLogic,
+    userId: UserId
+) {
+    coreLogic.sessionScope(userId) {
+        conversations.observeConversationListDetails(fromArchive = false)
+            .collect { details ->
+                println("Conversations: ${details.size}")
+            }
+    }
+}
+```

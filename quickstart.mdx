@@ -1,80 +1,264 @@
 ---
 title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+description: "Get a Wire client sending its first message in under 10 minutes"
 ---
 
-## Get started in three steps
+## Prerequisites
 
-Get your documentation site running locally and make your first customization.
+Before you begin, make sure you have the following installed:
 
-### Step 1: Set up your local environment
+- **JDK 21** (e.g., `openjdk-21-jdk` on Ubuntu, or via [SDKMAN](https://sdkman.io/))
+- **Git** — required for the Kalium build process
+- **Android SDK** (Android targets only) or a JVM environment (JVM targets)
+- **macOS on Apple Silicon** (iOS targets only — Intel Macs are not supported)
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+<Steps>
 
-### Step 2: Deploy your changes
+<Step title="Add the Kalium dependency">
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+Kalium ships two release artifacts. Choose the one that fits your target platform.
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+**Android-only AAR** (`logic-android-aar`) — built without unified CoreCrypto:
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+```bash
+./gradlew :logic:bundleAndroidMainAar -PUSE_UNIFIED_CORE_CRYPTO=false
+```
 
-### Step 3: Go live
+**KMP bundle** (`logic-kmp`) — supports Android, JVM, and iOS and requires `USE_UNIFIED_CORE_CRYPTO=true`:
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+```bash
+./gradlew :logic:bundleAndroidMainAar :logic:jvmJar :logic:allMetadataJar \
+    :logic:sourcesJar :logic:assembleKaliumLogicReleaseXCFramework \
+    -PUSE_UNIFIED_CORE_CRYPTO=true
+```
+
+Once the artifact is available in your local or remote Maven repository, add the dependency in your `build.gradle.kts`:
+
+<CodeGroup>
+
+```kotlin Kotlin DSL (Android)
+dependencies {
+    implementation("com.wire.kalium:logic:<version>")
+}
+```
+
+```kotlin Kotlin DSL (JVM)
+dependencies {
+    implementation("com.wire.kalium:logic:<version>")
+}
+```
+
+</CodeGroup>
+
+You must also set the required compile-time property in `gradle.properties`:
+
+```properties
+kalium.providerCacheScope=LOCAL
+```
+
+</Step>
+
+<Step title="Initialize CoreLogic">
+
+`CoreLogic` is the top-level entry point for the SDK. Its constructor differs slightly between platforms.
+
+**JVM** — from `logic/src/jvmMain/kotlin/com/wire/kalium/logic/CoreLogic.kt`:
+
+```kotlin
+import com.wire.kalium.logic.CoreLogic
+import com.wire.kalium.logic.featureFlags.KaliumConfigs
+
+val coreLogic = CoreLogic(
+    rootPath = "/path/to/storage",
+    kaliumConfigs = KaliumConfigs(),
+    userAgent = "MyApp/1.0"
+)
+```
+
+**Android** — from `logic/src/androidMain/kotlin/com/wire/kalium/logic/CoreLogic.kt`:
+
+```kotlin
+import android.content.Context
+import com.wire.kalium.logic.CoreLogic
+import com.wire.kalium.logic.featureFlags.KaliumConfigs
+
+val coreLogic = CoreLogic(
+    userAgent = "MyApp/1.0",
+    appContext = applicationContext,
+    rootPath = context.filesDir.absolutePath,
+    kaliumConfigs = KaliumConfigs()
+)
+```
+
+<Tip>
+  `KaliumConfigs` is a data class with sensible defaults for most fields. Notable
+  options include `developmentApiEnabled`, `shouldEncryptData`,
+  `selfDeletingMessages`, `forceConstantBitrateCalls`, and `isDebug`. Pass a
+  customized instance to opt in to specific behaviours at initialisation time.
+  See `KaliumConfigs` in
+  `logic/src/commonMain/kotlin/com/wire/kalium/logic/featureFlags/KaliumConfigs.kt`
+  for the full list.
+</Tip>
+
+</Step>
+
+<Step title="Obtain a versioned authentication scope">
+
+Before logging in, resolve the authentication scope for your target backend. The
+`versionedAuthenticationScope` call negotiates the correct API version with the
+server.
+
+```kotlin
+import com.wire.kalium.logic.configuration.server.ServerConfig
+import com.wire.kalium.logic.feature.auth.autoVersioningAuth.AutoVersionAuthScopeUseCase
+
+// Use ServerConfig.DEFAULT for the Wire production backend,
+// or ServerConfig.STAGING for the staging backend.
+val serverLinks = ServerConfig.DEFAULT
+
+val authScope = when (
+    val result = coreLogic.versionedAuthenticationScope(serverLinks).invoke(
+        proxyCredentials = null
+    )
+) {
+    is AutoVersionAuthScopeUseCase.Result.Success ->
+        result.authenticationScope
+    is AutoVersionAuthScopeUseCase.Result.Failure.TooNewVersion ->
+        error("Server API version is too new for this client")
+    is AutoVersionAuthScopeUseCase.Result.Failure.UnknownServerVersion ->
+        error("Server API version is unknown")
+    is AutoVersionAuthScopeUseCase.Result.Failure.Generic ->
+        error("Failed to reach server: ${result.genericFailure}")
+}
+```
+
+</Step>
+
+<Step title="Log in with email and password">
+
+Use `AuthenticationScope.login` to authenticate. The result is a sealed class;
+handle each case explicitly.
+
+```kotlin
+import com.wire.kalium.logic.feature.auth.AuthenticationResult
+
+val loginResult = authScope.login(
+    userIdentifier = "user@example.com",
+    password = "correct-horse-battery-staple",
+    shouldPersistClient = false
+)
+
+val authData = when (loginResult) {
+    is AuthenticationResult.Success -> loginResult.authData
+    is AuthenticationResult.Failure.InvalidCredentials.Missing2FA ->
+        error("2FA code required")
+    is AuthenticationResult.Failure.InvalidCredentials.Invalid2FA ->
+        error("Invalid or expired 2FA code")
+    is AuthenticationResult.Failure.InvalidCredentials.InvalidPasswordIdentityCombination ->
+        error("Wrong email or password")
+    is AuthenticationResult.Failure.InvalidUserIdentifier ->
+        error("Not a valid email address or handle")
+    is AuthenticationResult.Failure.AccountSuspended ->
+        error("Account is suspended")
+    is AuthenticationResult.Failure.AccountPendingActivation ->
+        error("Account invitation not yet accepted")
+    is AuthenticationResult.Failure.SocketError ->
+        error("Network error")
+    is AuthenticationResult.Failure.Generic ->
+        error("Login failed: ${loginResult.genericFailure}")
+}
+```
+
+Then persist the authenticated session so subsequent calls can use it:
+
+```kotlin
+import com.wire.kalium.logic.data.session.StoreSessionParam
+
+val userId = coreLogic.globalScope {
+    addAuthenticatedAccount(
+        session = StoreSessionParam(
+            serverConfigId = loginResult.serverConfigId,
+            ssoId = loginResult.ssoID,
+            accountTokens = authData,
+            proxyCredentials = null,
+            managedBy = null,
+            isPersistentWebSocketEnabled = false
+        ),
+        replace = true
+    )
+    authData.userId
+}
+```
+
+<Note>
+  All fallible operations in Kalium use the `Either<CoreFailure, T>` pattern
+  from `:core:common`. `Either.Right` carries a success value; `Either.Left`
+  carries a `CoreFailure`. Use `.fold({ /* failure */ }, { /* success */ })`,
+  `.map { }`, or `.getOrNull()` to unwrap the result. The `LoginUseCase`
+  return type is a concrete sealed class rather than `Either`, but the same
+  philosophy applies: every failure variant is explicit and exhaustive.
+</Note>
+
+</Step>
+
+<Step title="Open a user session scope">
+
+Once the user is stored, obtain a `UserSessionScope` using `sessionScope`. All
+per-user features — messaging, conversations, contacts, calling — live inside
+this scope.
+
+```kotlin
+coreLogic.sessionScope(userId) {
+    // `this` is UserSessionScope
+    // register the client device if not already registered
+    client.getOrRegister(
+            com.wire.kalium.logic.feature.client.RegisterClientParam(
+                password = "correct-horse-battery-staple",
+                capabilities = null
+            )
+        )
+}
+```
+
+</Step>
+
+<Step title="Send a text message">
+
+With the session scope open and the client registered, send a text message to a
+conversation using `messages.sendTextMessage`.
+
+```kotlin
+import com.wire.kalium.logic.data.id.ConversationId
+import com.wire.kalium.logic.feature.message.MessageOperationResult
+
+// ConversationId wraps the conversation UUID and its federated domain.
+val conversationId = ConversationId(
+    value = "00000000-0000-0000-0000-000000000000",
+    domain = "wire.com"
+)
+
+coreLogic.sessionScope(userId) {
+    val result = messages.sendTextMessage(
+        conversationId = conversationId,
+        text = "Hello from Kalium!"
+    )
+
+    when (result) {
+        is MessageOperationResult.Success ->
+            println("Message sent successfully")
+        is MessageOperationResult.Failure ->
+            println("Failed to send: ${result.error}")
+    }
+}
+```
+
+</Step>
+
+</Steps>
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
-<CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
-</CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>
+- **Installation** — detailed dependency setup for Android, JVM, and iOS
+- **Authentication** — SSO login, 2FA, and session management
+- **Messaging** — link previews, mentions, quotes, and self-deleting messages
+- **Calling** — voice and video via the AVS integration

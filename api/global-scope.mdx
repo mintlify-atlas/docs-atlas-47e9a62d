@@ -1,0 +1,237 @@
+---
+title: "GlobalKaliumScope"
+description: "App-wide operations: session listing, notification tokens, server configuration, and more."
+---
+
+## Overview
+
+`GlobalKaliumScope` exposes operations that are **not tied to any specific user or backend**. Use it to manage sessions, store push-notification tokens, validate input, and fetch server configuration from deep-links.
+
+The scope is a `CoroutineScope` (using a `SupervisorJob`) and is a singleton per `CoreLogic` instance.
+
+### Accessing the global scope
+
+```kotlin
+// Lambda DSL — result is returned directly
+val sessionsResult = coreLogic.globalScope {
+    session.allSessions()
+}
+
+// Direct reference — useful when you need to keep a reference
+val globalScope = coreLogic.getGlobalScope()
+```
+
+---
+
+## Session management
+
+<ResponseField name="session" type="SessionScope">
+  Sub-scope grouping all current-session operations. See [SessionScope](#sessionscope) below.
+</ResponseField>
+
+<ResponseField name="getSessions" type="GetSessionsUseCase">
+  Returns a list of all **valid** (authenticated) user sessions stored on the device.
+
+  ```kotlin
+  val result: GetAllSessionsResult = globalScope.getSessions()
+  when (result) {
+      is GetAllSessionsResult.Success -> result.sessions.forEach { /* ... */ }
+      is GetAllSessionsResult.Failure.NoSessionFound -> { /* no sessions */ }
+      is GetAllSessionsResult.Failure.Generic -> { /* storage error */ }
+  }
+  ```
+</ResponseField>
+
+<ResponseField name="getAllSessions" type="GetAllSessionsUseCase">
+  Returns all sessions including invalid ones (e.g. sessions with an expired token).
+</ResponseField>
+
+<ResponseField name="observeValidAccounts" type="ObserveValidAccountsUseCase">
+  Emits a `Flow` of `List<Pair<SelfUser, Team?>>` — one entry per currently valid account — and re-emits whenever the set of valid accounts changes.
+
+  ```kotlin
+  globalScope.observeValidAccounts().collect { accounts ->
+      // update account switcher UI
+  }
+  ```
+</ResponseField>
+
+<ResponseField name="observeAllValidSessionsFlow" type="ObserveSessionsUseCase">
+  Emits a `Flow` of all valid sessions, including a representation of each session's validity status.
+</ResponseField>
+
+<ResponseField name="doesValidSessionExist" type="DoesValidSessionExistUseCase">
+  Returns `true` if a valid (non-expired) session exists for a given `UserId`.
+
+  ```kotlin
+  val result = globalScope.doesValidSessionExist(userId)
+  val exists = result is DoesValidSessionExistResult.Success && result.doesValidSessionExist
+  ```
+</ResponseField>
+
+<ResponseField name="doesValidNomadAccountExist" type="DoesValidNomadAccountExistUseCase">
+  Returns `true` if there is at least one valid Nomad account registered on this device.
+</ResponseField>
+
+<ResponseField name="addAuthenticatedAccount" type="AddAuthenticatedUserUseCase">
+  Persists a newly authenticated user to the session store after login succeeds.
+</ResponseField>
+
+<ResponseField name="deleteSession" type="DeleteSessionUseCase">
+  Removes a session from the session store. Also cancels and disposes the corresponding `UserSessionScope` if it exists.
+
+  ```kotlin
+  globalScope.deleteSession(userId)
+  ```
+</ResponseField>
+
+---
+
+## Server configuration
+
+<ResponseField name="fetchServerConfigFromDeepLink" type="GetServerConfigUseCase">
+  Fetches and stores a `ServerConfig` from a Wire deep-link URL (e.g. a custom backend URL scanned from a QR code).
+
+  ```kotlin
+  val result = globalScope.fetchServerConfigFromDeepLink(url)
+  ```
+</ResponseField>
+
+<ResponseField name="serverConfigForAccounts" type="ServerConfigForAccountUseCase">
+  Returns the `ServerConfig` associated with a given account, looked up from the local database.
+</ResponseField>
+
+<ResponseField name="authenticationScopeForConfigId" type="AuthenticationScopeForConfigIdUseCase">
+  Looks up a persisted `ServerConfig` by ID and returns the corresponding [`AuthenticationScope`](/api/authentication-scope). Useful when re-authenticating with a previously used backend.
+</ResponseField>
+
+<ResponseField name="observeLoginContext" type="ObserveLoginContextUseCase">
+  Emits the current login context (e.g. Wire production, Wire staging, or a custom backend) as the server configuration changes.
+</ResponseField>
+
+---
+
+## Notification token
+
+<ResponseField name="saveNotificationToken" type="SaveNotificationTokenUseCase">
+  Stores a push-notification token (FCM, APNS, etc.) in the local store and propagates it to the Wire backend for all valid sessions.
+
+  ```kotlin
+  globalScope.saveNotificationToken(token, transport)
+  ```
+</ResponseField>
+
+---
+
+## Input validation
+
+<ResponseField name="validateEmailUseCase" type="ValidateEmailUseCase">
+  Validates an email address format without making any network calls.
+</ResponseField>
+
+<ResponseField name="validatePasswordUseCase" type="ValidatePasswordUseCase">
+  Validates a password against Wire's complexity rules.
+</ResponseField>
+
+<ResponseField name="validateUserHandleUseCase" type="ValidateUserHandleUseCase">
+  Validates a Wire user handle (username) format.
+</ResponseField>
+
+<ResponseField name="validateSSOCodeUseCase" type="ValidateSSOCodeUseCase">
+  Validates the format of an SSO login code.
+</ResponseField>
+
+---
+
+## App-level observability
+
+<ResponseField name="observeIfAppUpdateRequired" type="ObserveIfAppUpdateRequiredUseCase">
+  Emits `true` when the backend requires a newer version of the client to operate. Use this to prompt users to update the app.
+</ResponseField>
+
+<ResponseField name="observeNewClientsUseCase" type="ObserveNewClientsUseCase">
+  Emits notifications when a new client device registers for any of the valid accounts. Useful for displaying security alerts.
+</ResponseField>
+
+<ResponseField name="clearNewClientsForUser" type="ClearNewClientsForUserUseCase">
+  Dismisses the new-client notification for a specific user after it has been presented.
+</ResponseField>
+
+<ResponseField name="observeIsAppLockEditableUseCase" type="ObserveIsAppLockEditableUseCase">
+  Emits whether the app-lock setting can be changed by the user (it may be locked by a team policy).
+</ResponseField>
+
+---
+
+## WebSocket persistence
+
+<ResponseField name="observePersistentWebSocketConnectionStatus" type="ObservePersistentWebSocketConnectionStatusUseCase">
+  Emits the persistent WebSocket connection status for all accounts.
+</ResponseField>
+
+<ResponseField name="setAllPersistentWebSocketEnabled" type="SetPersistentWebSocketForAllUsersUseCase">
+  Enables or disables persistent WebSocket connections for all accounts at once.
+</ResponseField>
+
+---
+
+## API version scheduler
+
+<ResponseField name="updateApiVersionsScheduler" type="UpdateApiVersionsScheduler">
+  Schedules periodic background work to update the negotiated API version for each account. On most platforms this is initialised automatically during scope creation.
+</ResponseField>
+
+---
+
+## SessionScope
+
+`GlobalKaliumScope.session` is a `SessionScope` that groups current-session read operations:
+
+```kotlin
+val scope: SessionScope = coreLogic.globalScope { session }
+```
+
+<ResponseField name="session.allSessions" type="GetSessionsUseCase">
+  Returns valid sessions only.
+</ResponseField>
+
+<ResponseField name="session.allSessionsIncludingInvalid" type="GetAllSessionsUseCase">
+  Returns all sessions regardless of validity.
+</ResponseField>
+
+<ResponseField name="session.allSessionsFlow" type="ObserveSessionsUseCase">
+  Emits a `Flow` of sessions and updates on changes.
+</ResponseField>
+
+<ResponseField name="session.currentSession" type="CurrentSessionUseCase">
+  Returns the currently active session.
+</ResponseField>
+
+<ResponseField name="session.currentSessionFlow" type="CurrentSessionFlowUseCase">
+  Emits a `Flow` that tracks the currently active session.
+</ResponseField>
+
+<ResponseField name="session.updateCurrentSession" type="UpdateCurrentSessionUseCase">
+  Changes which session is considered the active one.
+</ResponseField>
+
+---
+
+## Example: listing all sessions
+
+```kotlin
+import com.wire.kalium.logic.CoreLogic
+import com.wire.kalium.logic.feature.session.GetAllSessionsResult
+
+suspend fun listSessions(coreLogic: CoreLogic) {
+    coreLogic.globalScope {
+        when (val result = session.allSessions()) {
+            is GetAllSessionsResult.Success -> result.sessions.forEach { account ->
+                println("Session: ${account.userId}")
+            }
+            is GetAllSessionsResult.Failure.NoSessionFound -> println("No sessions found")
+            is GetAllSessionsResult.Failure.Generic -> println("Error: ${result.genericFailure}")
+        }
+    }
+}
+```

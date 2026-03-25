@@ -1,0 +1,228 @@
+---
+title: "AuthenticationScope"
+description: "Login, registration, SSO, and server configuration before a user session exists."
+---
+
+## Overview
+
+`AuthenticationScope` groups all operations needed to authenticate a user **before** a `UserSessionScope` exists. It includes email/password login, SSO, registration, domain lookup, and second-factor verification.
+
+The scope is bound to a specific `ServerConfig`. Instances are cached internally by `(ServerConfig, ProxyCredentials?)` key.
+
+### Accessing the scope
+
+The recommended way is through `CoreLogic.versionedAuthenticationScope`, which negotiates the API version with the server first:
+
+```kotlin
+val result = coreLogic
+    .versionedAuthenticationScope(serverLinks)
+    .invoke(proxyCredentials = null)
+
+result.fold(
+    { failure -> /* handle failure */ },
+    { authScope ->
+        // use authScope
+    }
+)
+```
+
+Alternatively, if you already have a stored `ServerConfig` ID:
+
+```kotlin
+val result = coreLogic.authenticationScopeForConfigId(serverConfigId)
+```
+
+<Note>
+`AuthenticationScope` is constructed `internal`ly and cannot be instantiated directly. Always obtain it through `CoreLogic`.
+</Note>
+
+---
+
+## Properties
+
+### Login
+
+<ResponseField name="login" type="LoginUseCase">
+  Authenticates a user with email (or handle) and password.
+
+  ```kotlin
+  val result = authScope.login(
+      userIdentifier = "user@example.com",
+      password = "s3cr3t",
+      shouldPersistClient = true,
+      secondFactorVerificationCode = null
+  )
+  ```
+
+  Returns `Either<AuthenticationFailure, AuthTokens>`.
+</ResponseField>
+
+<ResponseField name="requestSecondFactorVerificationCode" type="RequestSecondFactorVerificationCodeUseCase">
+  Requests a second-factor verification code to be sent to the user's email address. Call this before `login` when the backend requires MFA.
+
+  ```kotlin
+  authScope.requestSecondFactorVerificationCode(
+      email = "user@example.com",
+      verificationAction = VerificationCodeAction.LOGIN
+  )
+  ```
+</ResponseField>
+
+<ResponseField name="getLoginFlowForDomainUseCase" type="GetLoginFlowForDomainUseCase">
+  Determines whether a given email domain uses standard login, SSO, or a different authentication flow. Use this to route the user to the correct login screen.
+
+  ```kotlin
+  val flow = authScope.getLoginFlowForDomainUseCase("example.com")
+  ```
+</ResponseField>
+
+---
+
+### Registration
+
+<ResponseField name="registerScope" type="RegisterScope">
+  Sub-scope for new account creation, email verification, and handle registration.
+
+  <Expandable title="RegisterScope operations">
+    - `register` — creates a new Wire account with email and password
+    - `verifyActivationCode` — verifies an email activation code
+    - `requestEmailActivationCode` — requests a new activation code to be sent
+    - `registerWirelessUser` — registers a temporary guest account
+  </Expandable>
+</ResponseField>
+
+---
+
+### SSO
+
+<ResponseField name="ssoLoginScope" type="SSOLoginScope">
+  Sub-scope for SAML/SSO authentication flows.
+
+  <Expandable title="SSOLoginScope operations">
+    - `initiate` — starts an SSO login flow and returns a redirect URL to the identity provider
+    - `finalize` — exchanges the SSO cookie returned by the identity provider for Wire auth tokens
+    - `metaData` — fetches SSO metadata for the configured backend
+    - `listConfigurations` — lists available SSO configurations
+    - `getSettings` — retrieves SSO settings for the backend
+  </Expandable>
+
+  **Example — SSO login:**
+
+  ```kotlin
+  // 1. Start the SSO flow
+  val initiateResult = authScope.ssoLoginScope.initiate(ssoCode)
+  val redirectUrl = initiateResult.getOrElse { return }
+
+  // 2. Open the URL in a browser / WebView, collect the cookie
+  val ssoCookie: String = openBrowserAndGetCookie(redirectUrl)
+
+  // 3. Exchange the cookie for auth tokens
+  val finalizeResult = authScope.ssoLoginScope.finalize(ssoCookie)
+  ```
+</ResponseField>
+
+---
+
+### Domain lookup
+
+<ResponseField name="domainLookup" type="DomainLookupUseCase">
+  Resolves the Wire backend server configuration for an email domain. Returns the `ServerConfig` to use when a user enters only their email address and the app must find the right backend automatically.
+
+  ```kotlin
+  val serverConfig = authScope.domainLookup("example.com")
+  ```
+</ResponseField>
+
+---
+
+### Feature flags
+
+<ResponseField name="isNomadProfilesEnabled" type="IsNomadProfilesEnabledUseCase">
+  Returns whether the Nomad multi-account profile feature is enabled on this backend. Invoke as a use case:
+
+  ```kotlin
+  val enabled: Boolean = authScope.isNomadProfilesEnabled()
+  ```
+</ResponseField>
+
+---
+
+### Server config
+
+<ResponseField name="currentServerConfig" type="() -> ServerConfig">
+  Returns the `ServerConfig` this `AuthenticationScope` is bound to. Useful for displaying which backend is currently selected.
+
+  ```kotlin
+  val config: ServerConfig = authScope.currentServerConfig()
+  println(config.links.api) // e.g. "https://prod-nginz-https.wire.com"
+  ```
+</ResponseField>
+
+---
+
+## Example: email/password login
+
+```kotlin
+import com.wire.kalium.logic.CoreLogic
+import com.wire.kalium.logic.configuration.server.ServerConfig
+import com.wire.kalium.logic.functional.fold
+
+suspend fun loginWithEmail(
+    coreLogic: CoreLogic,
+    serverLinks: ServerConfig.Links,
+    email: String,
+    password: String
+) {
+    val scopeResult = coreLogic
+        .versionedAuthenticationScope(serverLinks)
+        .invoke(proxyCredentials = null)
+
+    scopeResult.fold(
+        { failure -> println("Scope error: $failure") },
+        { authScope ->
+            authScope.login(
+                userIdentifier = email,
+                password = password,
+                shouldPersistClient = true,
+                secondFactorVerificationCode = null
+            ).fold(
+                { authFailure -> println("Login failed: $authFailure") },
+                { authTokens ->
+                    // Store the session
+                    coreLogic.globalScope {
+                        addAuthenticatedAccount(authTokens, serverConfig = authScope.currentServerConfig())
+                    }
+                }
+            )
+        }
+    )
+}
+```
+
+## Example: SSO login
+
+```kotlin
+suspend fun loginWithSSO(
+    coreLogic: CoreLogic,
+    serverLinks: ServerConfig.Links,
+    ssoCode: String
+) {
+    val authScope = coreLogic
+        .versionedAuthenticationScope(serverLinks)
+        .invoke(proxyCredentials = null)
+        .getOrElse { return }
+
+    // Determine that the domain uses SSO
+    val flow = authScope.getLoginFlowForDomainUseCase(ssoCode)
+
+    // Initiate and open the browser
+    val redirectUrl = authScope.ssoLoginScope.initiate(ssoCode).getOrElse { return }
+    val cookie = openBrowserAndWaitForCallback(redirectUrl) // platform-specific
+
+    // Exchange cookie for session
+    authScope.ssoLoginScope.finalize(cookie).fold(
+        { failure -> println("SSO failed: $failure") },
+        { authTokens -> /* persist and open session */ }
+    )
+}
+```

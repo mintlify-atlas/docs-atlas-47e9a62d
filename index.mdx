@@ -1,97 +1,60 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "Kalium SDK"
+description: "A Kotlin Multiplatform SDK for building secure Wire messaging clients on Android, JVM, and iOS."
 ---
 
-## Setting up
+# Kalium SDK
 
-Get your documentation site up and running in minutes.
+Kalium is the official Kotlin Multiplatform (KMP) SDK that powers Wire messaging clients. Build secure, end-to-end encrypted messaging applications across Android, JVM, and iOS platforms from a single Kotlin codebase.
 
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Get up and running with Kalium in minutes with a working code example
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Installation" icon="download" href="/installation">
+    Add Kalium to your Android, JVM, or iOS project
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Architecture" icon="sitemap" href="/architecture/overview">
+    Understand the layered module structure and design principles
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="API Reference" icon="code" href="/api/core-logic">
+    Explore the full public API surface of the SDK
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Key features
 
-Everything you need to create world-class documentation.
+<CardGroup cols={2}>
+  <Card title="End-to-end encryption" icon="lock">
+    MLS (Messaging Layer Security) and Proteus protocols for all messages
+  </Card>
+  <Card title="Kotlin Multiplatform" icon="layer-group">
+    Share business logic across Android, JVM, and iOS from one codebase
+  </Card>
+  <Card title="Reactive messaging" icon="bolt">
+    Real-time updates via Kotlin Flows and coroutines
+  </Card>
+  <Card title="Voice & video calls" icon="phone">
+    Full calling support via the AVS library
+  </Card>
+  <Card title="Encrypted backups" icon="database">
+    Portable conversation history with password protection
+  </Card>
+  <Card title="Multi-account sessions" icon="users">
+    Manage multiple authenticated accounts simultaneously
+  </Card>
+</CardGroup>
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+## Platform support
 
-## Need inspiration?
+| Platform | Status | Artifact |
+|----------|--------|----------|
+| Android | Stable | `logic-android-aar` |
+| JVM | Stable | `logic-kmp` / `jvmJar` |
+| iOS arm64 | Partial | XCFramework |
+| iOS Simulator | Partial | Apple Silicon only |
+| JavaScript | Experimental | Minimal support |
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+## License
+
+Kalium is licensed under the [GNU General Public License v3.0](https://github.com/wireapp/kalium/blob/develop/LICENSE) and is developed by [Wire Swiss GmbH](https://wire.com).

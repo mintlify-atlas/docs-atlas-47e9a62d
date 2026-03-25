@@ -1,0 +1,253 @@
+---
+title: "Module reference"
+description: "Detailed description of every Kalium module and its responsibilities."
+---
+
+Kalium is a multi-module Gradle project. Modules are named with colon-separated paths that reflect their layer and subdomain (e.g., `:data:network`, `:domain:calling`). The Gradle `settings.gradle.kts` automatically discovers any directory containing a `build.gradle.kts` up to three levels deep, so adding a new module requires no manual registration.
+
+<Note>
+  The only module you need to depend on directly is `:logic`. It re-exports all the types and scopes you need to build a Wire messaging client. All other modules are internal implementation details.
+</Note>
+
+## Module groups
+
+<AccordionGroup>
+
+  <Accordion title="Core modules — :core:*">
+    Core modules form the lowest layer of the SDK. They have no knowledge of networking, persistence, or business logic and may only depend on other Core modules or external libraries.
+
+    ### `:core:common`
+    The most-depended-on module in the entire project. Contains:
+    - **`Either<Failure, Success>`** — the SDK-wide error handling type (`com.wire.kalium.common.functional.Either`)
+    - Shared data models and domain primitives used by all other layers
+    - Utility extensions for `Either` chaining (`flatMap`, `fold`, `onSuccess`, `onFailure`, `getOrElse`)
+    - The `KaliumDispatcher` coroutine dispatcher abstraction
+
+    **Key dependencies:** `:core:data`, `:core:logger`, `:core:util`, `:core:cryptography`, `:data:persistence`, `:data:network`
+
+    ---
+
+    ### `:core:data`
+    Holds shared data-layer abstractions and DTO (data transfer object) types that are needed by both the network and persistence layers. Acts as a neutral contract layer between `:data:network-model` and the rest of the codebase.
+
+    **Key dependencies:** `:data:network-model`, `:core:util`
+
+    ---
+
+    ### `:core:cryptography`
+    Wraps libsodium and CoreCrypto (CoreCrypto 9.1.3) for all cryptographic operations including MLS (Messaging Layer Security) protocol support.
+
+    - Provides the `CryptoBox` abstraction for Proteus sessions
+    - Exposes MLS client management for group messaging
+    - Handles key generation, signing, and verification
+
+    **Key dependencies:** `:core:logger`
+
+    ---
+
+    ### `:core:logger`
+    Logging infrastructure based on [Kermit](https://github.com/touchlab/Kermit). All other modules log through this abstraction, keeping the actual log sink configurable per platform.
+
+    ---
+
+    ### `:core:util`
+    General-purpose utility functions and extension methods shared across all layers. Contains platform-agnostic helpers for collections, strings, and date/time handling using `kotlinx-datetime`.
+  </Accordion>
+
+  <Accordion title="Data modules — :data:*">
+    Data modules implement the persistence and networking infrastructure. They depend on Core but have no knowledge of domain rules or use cases.
+
+    ### `:data:network`
+    The HTTP client module built on [Ktor](https://ktor.io) 3.3.2. Responsibilities:
+    - Bearer token authentication with automatic refresh
+    - Retry and backoff logic
+    - Proxy credential support
+    - WebSocket connection management for real-time events
+    - Development API endpoint switching
+
+    **Key dependencies:** `:data:network-model`, `:data:network-util`, `:data:protobuf`, `:core:logger`, `:core:util`
+
+    ---
+
+    ### `:data:network-model`
+    Request and response model classes annotated with `@Serializable` (kotlinx.serialization). Contains no logic—purely data classes that map to Wire's REST API contract.
+
+    **Key dependencies:** `:core:logger`, `:core:util`
+
+    ---
+
+    ### `:data:network-util`
+    Utility functions for building and inspecting network requests and responses. Shared between `:data:network` and `:core:common` without pulling in the full network module.
+
+    **Key dependencies:** `:core:logger`
+
+    ---
+
+    ### `:data:persistence`
+    The SQLDelight 2.2.1 database layer. Contains two encrypted SQLite databases:
+
+    | Database | Location | Purpose |
+    |---|---|---|
+    | `UserDatabase` | `db_user/` | Per-user data: messages, conversations, assets |
+    | `GlobalDatabase` | `db_global/` | Shared data: accounts, server configuration |
+
+    The `UserDatabase` is encrypted with SQLCipher; the key is derived from a platform-specific secure store. Schema files live under `data/persistence/src/commonMain/db_*/`. Migrations are verified by `./gradlew :data:persistence:verifySqlDelightMigration`.
+
+    **Key dependencies:** `:core:logger`, `:core:util`
+
+    ---
+
+    ### `:data:persistence-test`
+    In-memory database fixtures used by test suites across the project. Import this module in `testImplementation` to get a fully functional in-memory `UserDatabase` and `GlobalDatabase` without any disk I/O.
+
+    **Key dependencies:** `:data:persistence`
+
+    ---
+
+    ### `:data:data-mappers`
+    Pure mapping functions that transform between network models, persistence entities, and domain types. Contains no I/O—only conversion logic. Keeping mappings here prevents duplication and keeps the logic layer free of serialization concerns.
+
+    **Key dependencies:** `:core:data`, `:data:protobuf`, `:data:persistence`, `:core:cryptography`, `:data:network-model`, `:core:util`
+
+    ---
+
+    ### `:data:protobuf`
+    Protocol Buffer definitions generated with [pbandk](https://github.com/streem/pbandk). Used for Wire's binary message encoding and the backup file format.
+
+    **Key dependencies:** none (external library only)
+  </Accordion>
+
+  <Accordion title="Domain modules — :domain:*">
+    Domain modules encapsulate complex, self-contained feature areas. They may depend on Core and Data but do not depend on `:logic`.
+
+    ### `:domain:backup`
+    Implements the Wire backup format: serializing conversations and messages to an encrypted archive and restoring them. Uses Protocol Buffers for the binary format and `:core:cryptography` for encryption.
+
+    **Key dependencies:** `:data:protobuf`
+
+    ---
+
+    ### `:domain:calling`
+    Voice and video calling via the AVS (Audio/Video Signaling) library 10.1.33. Manages call state machines, participant tracking, and audio/video stream negotiation. Requires native AVS libraries at runtime on JVM (`-Djava.library.path=./native/libs`).
+
+    ---
+
+    ### `:domain:cells`
+    Integration with Wire Cells—a cell-based storage system for shared file management. Exposes upload, download, and listing operations against the Cells backend.
+
+    **Key dependencies:** `:core:common`, `:data:network`, `:core:data`, `:core:util`, `:data:persistence`
+
+    ---
+
+    ### `:domain:conversation-history`
+    Manages conversation history retrieval and pagination. Provides the data layer contracts for fetching older messages when a user scrolls up in a conversation.
+
+    ---
+
+    ### `:domain:messaging:sending`
+    The message sending pipeline: encrypting outgoing messages with Proteus or MLS, batching recipients, and handling send failures and retries.
+
+    **Key dependencies:** `:core:common`, `:core:data`, `:core:logger`, `:core:util`
+
+    ---
+
+    ### `:domain:messaging:receiving`
+    Decrypts and processes incoming messages from the WebSocket event stream. Handles decryption errors, duplicate detection, and notification fan-out.
+
+    ---
+
+    ### `:domain:work`
+    Background work scheduling abstractions. Wraps platform work managers (WorkManager on Android, coroutine-based on JVM/iOS) behind a common interface consumed by `:logic`.
+  </Accordion>
+
+  <Accordion title="Logic — :logic">
+    `:logic` is the **main SDK entry point**. It is the only module consumers add to their dependency graph.
+
+    ### Responsibilities
+    - Instantiates and wires together all repositories, data sources, and domain services
+    - Exposes features as **use cases** grouped in scoped objects
+    - Owns the `CoreLogic` class, which is the single top-level handle to the SDK
+
+    ### Entry point: `CoreLogic`
+
+    `CoreLogic` is an `expect` class with platform-specific `actual` implementations for Android, JVM, and iOS/macOS. You create one instance per application process:
+
+    ```kotlin
+    // Access app-wide operations
+    val globalScope: GlobalKaliumScope = coreLogic.getGlobalScope()
+
+    // Access per-user operations
+    coreLogic.sessionScope(userId) {
+        // 'this' is UserSessionScope — access all per-user use cases here
+        val result = messages.sendTextMessage(conversationId, "Hello")
+    }
+    ```
+
+    ### Scopes
+
+    | Scope | Access | Purpose |
+    |---|---|---|
+    | `GlobalKaliumScope` | `coreLogic.getGlobalScope()` | Session management, push tokens, server config, app-update checks |
+    | `AuthenticationScope` | `coreLogic.versionedAuthenticationScope(links)` | Login, registration, SSO, auto-version negotiation |
+    | `UserSessionScope` | `coreLogic.sessionScope(userId) { ... }` | All authenticated features: messages, conversations, calls, contacts, backup |
+
+    ### Constructor injection
+
+    `:logic` uses plain constructor injection throughout—there is no DI framework (no Dagger, Hilt, Koin, or Kodein). This makes the dependency graph explicit and simplifies testing: swap any dependency by passing a different instance to the constructor.
+  </Accordion>
+
+  <Accordion title="Test modules — :test:*">
+    Test support modules are included in test classpaths only (`testImplementation`). They are not shipped in release artifacts.
+
+    ### `:test:mocks`
+    Pre-built mock implementations of network model types. Used when you need to stub API responses without setting up a real network layer.
+
+    **Key dependencies:** `:data:network-model`
+
+    ---
+
+    ### `:test:data-mocks`
+    Mock implementations of data-layer interfaces (repositories, data sources). Backed by real in-memory persistence from `:data:persistence-test`.
+
+    **Key dependencies:** `:core:data`, `:data:persistence`, `:data:network-model`, `:core:util`
+
+    ---
+
+    ### `:test:benchmarks`
+    JMH performance benchmarks for hot paths such as message encryption and database queries.
+
+    ---
+
+    ### `:test:tango-tests`
+    End-to-end integration tests that run against a live or staging Wire backend. Require valid credentials and network access.
+  </Accordion>
+
+  <Accordion title="Sample and tools — :sample:*, :tools:*">
+    Runnable applications and developer utilities. Not part of the SDK release artifacts.
+
+    ### `:sample:cli`
+    A command-line Wire client built on `:logic`. Demonstrates the full authentication and messaging flow and serves as an integration test target. Runs on JVM and compiles to a native binary on macOS.
+
+    ```bash
+    ./gradlew :sample:cli:assemble
+    java -jar sample/cli/build/libs/cli.jar login \
+      --email you@example.com \
+      --password secret \
+      listen-group
+    ```
+
+    ### `:sample:samples`
+    Standalone code snippets referenced from API documentation via `@sample` KDoc tags.
+
+    ---
+
+    ### `:tools:backup-verification`
+    A standalone JVM tool for verifying the integrity and decryptability of Wire backup archives. Useful for QA and customer support workflows.
+
+    ---
+
+    ### `:tools:protobuf-codegen`
+    Code generation configuration for pbandk. Run this when the Wire `.proto` schema changes to regenerate the Kotlin data classes in `:data:protobuf`.
+  </Accordion>
+
+</AccordionGroup>
